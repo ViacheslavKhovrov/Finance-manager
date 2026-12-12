@@ -1,6 +1,8 @@
 package com.example.features.importexport
 
+import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -27,6 +30,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -63,6 +67,8 @@ import com.moneymanager.core.domain.ImportSource
 import com.moneymanager.core.domain.TransactionType
 import com.moneymanager.core.importexport.CsvColumnMapping
 import com.moneymanager.core.importexport.CsvPreview
+import com.moneymanager.core.importexport.MmBackupImportMode
+import com.moneymanager.core.importexport.MmBackupPreview
 import com.moneymanager.core.importexport.ParsedStatementTransaction
 import com.moneymanager.core.importexport.PdfTextExtractor
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +79,7 @@ import java.io.File
 
 private enum class StatementFormatOption(val label: String) {
     AUTO("Auto"),
+    MMBACKUP(".mmbackup"),
     KASPI_PDF("Kaspi PDF"),
     FREEDOM_PDF("Freedom PDF"),
     HALYK_PDF("Halyk PDF"),
@@ -108,6 +115,12 @@ fun ImportExportScreen(
     var csvAmountCol by remember { mutableIntStateOf(1) }
     var csvMerchantCol by remember { mutableIntStateOf(2) }
 
+    // .mmbackup preview state
+    var mmBackupBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var mmBackupPreview by remember { mutableStateOf<MmBackupPreview?>(null) }
+    var mmBackupMode by remember { mutableStateOf(MmBackupImportMode.REPLACE) }
+    var isImportingMmBackup by remember { mutableStateOf(false) }
+
     // Encrypted JSON backup restore / export password dialogs
     var pendingRestoreBytes by remember { mutableStateOf<ByteArray?>(null) }
     var showDecryptDialog by remember { mutableStateOf(false) }
@@ -119,10 +132,30 @@ fun ImportExportScreen(
         selectedFileName = fileName
         csvRawBytes = null
         csvPreview = null
+        mmBackupBytes = null
+        mmBackupPreview = null
         parsedRows = emptyList()
 
         scope.launch(Dispatchers.IO) {
             val lower = fileName.lowercase()
+            if (lower.endsWith(".mmbackup") ||
+                formatOption == StatementFormatOption.MMBACKUP ||
+                viewModel.container.mmBackupImporter.isMmBackup(bytes)
+            ) {
+                runCatching {
+                    viewModel.container.mmBackupImporter.inspect(bytes, fileName)
+                }.onSuccess { preview ->
+                    withContext(Dispatchers.Main) {
+                        mmBackupBytes = bytes
+                        mmBackupPreview = preview
+                        mmBackupMode = MmBackupImportMode.REPLACE
+                    }
+                }.onFailure { err ->
+                    viewModel.postStatusMessage(err.message ?: "Failed to read .mmbackup archive")
+                }
+                return@launch
+            }
+
             if (lower.endsWith(".json")) {
                 if (viewModel.container.backupService.isEncryptedBackup(bytes)) {
                     withContext(Dispatchers.Main) {
@@ -209,7 +242,7 @@ fun ImportExportScreen(
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "statement"
+                val name = resolveDisplayName(context, uri)
                 if (bytes != null) {
                     withContext(Dispatchers.Main) { processFileBytes(name, bytes) }
                 }
@@ -319,6 +352,120 @@ fun ImportExportScreen(
                     Icon(Icons.Rounded.FileUpload, contentDescription = null)
                     Spacer(modifier = Modifier.width(AppTheme.SpacingSm))
                     Text(stringResource(R.string.import_statement_button))
+                }
+            }
+
+            // .mmbackup Preview & Execute
+            if (mmBackupPreview != null && mmBackupBytes != null) {
+                item {
+                    val preview = mmBackupPreview!!
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("mmbackup_preview_card"),
+                        shape = MaterialTheme.shapes.medium,
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(AppTheme.SpacingMd),
+                            verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.mmbackup_preview_title),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = "${preview.fileName} • ${preview.defaultCurrency}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.mmbackup_preview_accounts_cats,
+                                    preview.accountCount,
+                                    preview.archivedAccountCount,
+                                    preview.customCategoryCount,
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.mmbackup_preview_records,
+                                    preview.expenseCount,
+                                    preview.incomeCount,
+                                    preview.transferCount,
+                                    preview.adjustmentCount,
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            if (preview.earliestDate != null && preview.latestDate != null) {
+                                Text(
+                                    text = "${preview.earliestDate} → ${preview.latestDate} • ${preview.currencies.joinToString(", ")}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.mmbackup_mode_label),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm)) {
+                                FilterChip(
+                                    selected = mmBackupMode == MmBackupImportMode.REPLACE,
+                                    onClick = { mmBackupMode = MmBackupImportMode.REPLACE },
+                                    label = { Text(stringResource(R.string.mmbackup_mode_replace)) },
+                                    modifier = Modifier.testTag("mmbackup_mode_replace"),
+                                )
+                                FilterChip(
+                                    selected = mmBackupMode == MmBackupImportMode.MERGE,
+                                    onClick = { mmBackupMode = MmBackupImportMode.MERGE },
+                                    label = { Text(stringResource(R.string.mmbackup_mode_merge)) },
+                                    modifier = Modifier.testTag("mmbackup_mode_merge"),
+                                )
+                            }
+                            Text(
+                                text = if (mmBackupMode == MmBackupImportMode.REPLACE) {
+                                    stringResource(R.string.mmbackup_mode_replace_hint)
+                                } else {
+                                    stringResource(R.string.mmbackup_mode_merge_hint)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Button(
+                                onClick = {
+                                    val bytes = mmBackupBytes ?: return@Button
+                                    isImportingMmBackup = true
+                                    viewModel.importMmBackup(
+                                        bytes = bytes,
+                                        fileName = preview.fileName,
+                                        mode = mmBackupMode,
+                                    ) { outcome ->
+                                        isImportingMmBackup = false
+                                        if (outcome.isSuccess) {
+                                            mmBackupBytes = null
+                                            mmBackupPreview = null
+                                        }
+                                    }
+                                },
+                                enabled = !isImportingMmBackup,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("mmbackup_import_execute_button"),
+                            ) {
+                                if (isImportingMmBackup) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                    Spacer(modifier = Modifier.width(AppTheme.SpacingSm))
+                                }
+                                Text(stringResource(R.string.mmbackup_import_button))
+                            }
+                        }
+                    }
                 }
             }
 
@@ -640,4 +787,19 @@ private fun CsvColumnSelectorRow(
             }
         }
     }
+}
+
+private fun resolveDisplayName(context: Context, uri: Uri): String {
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    val name = cursor.getString(idx)
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/') ?: "statement"
 }

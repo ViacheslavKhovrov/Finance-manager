@@ -37,6 +37,12 @@ object CurrencyCode {
     const val TRY = "TRY"
     const val AED = "AED"
     const val CNY = "CNY"
+    const val JPY = "JPY"
+    const val THB = "THB"
+    const val GBP = "GBP"
+    const val BTC = "BTC"
+    const val ETH = "ETH"
+    const val USDT = "USDT"
 
     val defaultCurrencies: List<CurrencyRecord> = listOf(
         CurrencyRecord(code = KZT, symbol = "₸", name = "Kazakhstani Tenge", minorUnitExponent = 2),
@@ -48,7 +54,22 @@ object CurrencyCode {
         CurrencyRecord(code = CNY, symbol = "¥", name = "Chinese Yuan", minorUnitExponent = 2),
     )
 
-    private val byCode: Map<String, CurrencyRecord> = defaultCurrencies.associateBy { it.code }
+    val extraKnownCurrencies: List<CurrencyRecord> = listOf(
+        CurrencyRecord(code = JPY, symbol = "¥", name = "Japanese Yen", minorUnitExponent = 0),
+        CurrencyRecord(code = THB, symbol = "฿", name = "Thai Baht", minorUnitExponent = 2),
+        CurrencyRecord(code = GBP, symbol = "£", name = "British Pound", minorUnitExponent = 2),
+        CurrencyRecord(code = BTC, symbol = "₿", name = "Bitcoin", minorUnitExponent = 8),
+        CurrencyRecord(code = ETH, symbol = "Ξ", name = "Ethereum", minorUnitExponent = 8),
+        CurrencyRecord(code = USDT, symbol = "USDT", name = "Tether USD", minorUnitExponent = 2),
+    )
+
+    private val byCode: Map<String, CurrencyRecord> =
+        (defaultCurrencies + extraKnownCurrencies).associateBy { it.code }
+
+    fun recordFor(code: String): CurrencyRecord {
+        val upper = code.uppercase(Locale.ROOT)
+        return byCode[upper] ?: CurrencyRecord(code = upper, symbol = upper, name = upper, minorUnitExponent = 2)
+    }
 
     fun symbolFor(code: String): String = byCode[code.uppercase(Locale.ROOT)]?.symbol ?: code
 
@@ -70,12 +91,12 @@ object MoneyFormatting {
     private val billion = BigDecimal(1_000_000_000)
 
     fun minorToMajor(amountMinor: Long, exponent: Int): BigDecimal {
-        val safeExp = exponent.coerceIn(0, 4)
+        val safeExp = exponent.coerceIn(0, 8)
         return BigDecimal.valueOf(amountMinor, safeExp)
     }
 
     fun majorToMinor(major: BigDecimal, exponent: Int): Long {
-        val safeExp = exponent.coerceIn(0, 4)
+        val safeExp = exponent.coerceIn(0, 8)
         return major.movePointRight(safeExp)
             .setScale(0, RoundingMode.HALF_EVEN)
             .longValueExact()
@@ -107,13 +128,14 @@ object MoneyFormatting {
 
         val isNegative = amountMinor < 0L
         val absMinor = if (amountMinor == Long.MIN_VALUE) Long.MAX_VALUE else kotlin.math.abs(amountMinor)
-        val safeExp = exponent.coerceIn(0, 4)
+        val safeExp = exponent.coerceIn(0, 8)
         val major = BigDecimal.valueOf(absMinor, safeExp)
 
         val hasFractional = safeExp > 0 && major.remainder(BigDecimal.ONE).compareTo(BigDecimal.ZERO) != 0
         val fractionDigits = when {
             safeExp == 0 -> 0
             stripZeroDecimals && !hasFractional -> 0
+            stripZeroDecimals && safeExp > 2 -> major.stripTrailingZeros().scale().coerceIn(0, safeExp)
             else -> safeExp
         }
 
@@ -153,7 +175,7 @@ object MoneyFormatting {
     ): String {
         val isNegative = amountMinor < 0L
         val absMinor = if (amountMinor == Long.MIN_VALUE) Long.MAX_VALUE else kotlin.math.abs(amountMinor)
-        val major = BigDecimal.valueOf(absMinor, exponent.coerceIn(0, 4))
+        val major = BigDecimal.valueOf(absMinor, exponent.coerceIn(0, 8))
         val sign = if (isNegative) "−" else ""
 
         val (scaled, suffix) = when {

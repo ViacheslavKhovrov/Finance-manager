@@ -9,6 +9,7 @@ import android.content.res.Resources
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -83,6 +84,7 @@ import com.example.features.settings.MerchantRulesScreen
 import com.example.features.settings.SettingsScreen
 import com.example.security.BiometricLockManager
 import com.moneymanager.core.domain.TransactionRecord
+import com.moneymanager.core.importexport.MmBackupImportMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 import java.util.Locale
@@ -165,6 +167,13 @@ class MainActivity : FragmentActivity() {
                                     viewModel.completeOnboarding(currency, accounts)
                                 },
                                 onLoadDemoData = { viewModel.loadDemoData() },
+                                onImportMmBackup = { fileName, bytes ->
+                                    viewModel.importMmBackup(
+                                        bytes = bytes,
+                                        fileName = fileName,
+                                        mode = MmBackupImportMode.REPLACE,
+                                    )
+                                },
                             )
                         }
 
@@ -243,7 +252,13 @@ class MainActivity : FragmentActivity() {
                 }
                 if (uri != null) {
                     val container = (application as MoneyManagerApplication).container
-                    val name = uri.lastPathSegment?.substringAfterLast('/') ?: "shared_statement.pdf"
+                    val name = runCatching {
+                        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) c.getString(0) else null
+                        }
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                        ?: uri.lastPathSegment?.substringAfterLast('/')
+                        ?: "shared_statement.pdf"
                     runCatching {
                         contentResolver.openInputStream(uri)?.use { stream ->
                             val staged = container.sharedImportInbox.stageFile(name, stream.readBytes())

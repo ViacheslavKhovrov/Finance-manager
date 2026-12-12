@@ -41,6 +41,7 @@
     <string name="onboarding_enable_listener">Открыть доступ к уведомлениям</string>
     <string name="onboarding_pdf_tip">Совет: в Kaspi.kz, Freedom Banker или Halyk нажмите «Поделиться выпиской» → MoneyManager.</string>
     <string name="onboarding_start_app">Начать учёт</string>
+    <string name="onboarding_import_mmbackup">Импорт из .mmbackup</string>
 
     <!-- Overview -->
     <string name="overview_net_worth">Чистый капитал</string>
@@ -172,7 +173,16 @@
 
     <!-- Import / Export -->
     <string name="import_export_title">Импорт и экспорт</string>
-    <string name="import_statement_button">Импорт выписки PDF / CSV / JSON</string>
+    <string name="import_statement_button">Импорт PDF / CSV / JSON / .mmbackup</string>
+    <string name="mmbackup_preview_title">Резервная копия (.mmbackup)</string>
+    <string name="mmbackup_preview_accounts_cats">%1$d активных счетов (%2$d в архиве) • %3$d категорий</string>
+    <string name="mmbackup_preview_records">%1$d расходов • %2$d доходов • %3$d переводов • %4$d корректировок</string>
+    <string name="mmbackup_mode_label">Режим импорта</string>
+    <string name="mmbackup_mode_replace">Заменить все данные</string>
+    <string name="mmbackup_mode_merge">Объединить (без дублей)</string>
+    <string name="mmbackup_mode_replace_hint">Удалит текущие счета и операции перед загрузкой резервной копии.</string>
+    <string name="mmbackup_mode_merge_hint">Сохранит текущие данные и пропустит уже импортированные записи.</string>
+    <string name="mmbackup_import_button">Импортировать копию</string>
     <string name="import_bank_detector">Формат выписки</string>
     <string name="import_target_account">Целевой счёт</string>
     <string name="import_preview_title">Предпросмотр импорта</string>

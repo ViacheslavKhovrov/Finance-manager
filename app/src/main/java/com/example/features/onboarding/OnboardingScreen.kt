@@ -1,7 +1,11 @@
 package com.example.features.onboarding
 
 import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -37,6 +41,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +57,9 @@ import com.moneymanager.core.domain.AccountType
 import com.moneymanager.core.domain.BankProvider
 import com.moneymanager.core.domain.CurrencyCode
 import com.moneymanager.core.domain.MoneyFormatting
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private data class StarterPreset(
     val key: String,
@@ -67,10 +75,32 @@ fun OnboardingScreen(
     onSetAppLanguage: (String) -> Unit,
     onComplete: (baseCurrency: String, accounts: List<OnboardingAccountChoice>) -> Unit,
     onLoadDemoData: () -> Unit,
+    onImportMmBackup: ((fileName: String, bytes: ByteArray) -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var step by remember { mutableIntStateOf(1) }
     var selectedCurrency by remember { mutableStateOf(CurrencyCode.KZT) }
+
+    val mmBackupPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null && onImportMmBackup != null) {
+            scope.launch(Dispatchers.IO) {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                val name = runCatching {
+                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    }
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: uri.lastPathSegment?.substringAfterLast('/')
+                    ?: "backup.mmbackup"
+                if (bytes != null) {
+                    withContext(Dispatchers.Main) { onImportMmBackup(name, bytes) }
+                }
+            }
+        }
+    }
 
     val presets = remember {
         listOf(
@@ -208,6 +238,20 @@ fun OnboardingScreen(
                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
                     Spacer(modifier = Modifier.width(AppTheme.SpacingSm))
                     Text(stringResource(R.string.action_load_demo))
+                }
+
+                if (onImportMmBackup != null) {
+                    OutlinedButton(
+                        onClick = { mmBackupPicker.launch(arrayOf("*/*")) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("onboarding_import_mmbackup_btn"),
+                    ) {
+                        Icon(Icons.Rounded.UploadFile, contentDescription = null)
+                        Spacer(modifier = Modifier.width(AppTheme.SpacingSm))
+                        Text(stringResource(R.string.onboarding_import_mmbackup))
+                    }
                 }
             } else {
                 Text(

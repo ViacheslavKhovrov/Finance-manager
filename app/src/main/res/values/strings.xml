@@ -41,6 +41,7 @@
     <string name="onboarding_enable_listener">Open Notification Access</string>
     <string name="onboarding_pdf_tip">Tip: In Kaspi.kz, Freedom Banker, or Halyk, tap Share Statement → MoneyManager.</string>
     <string name="onboarding_start_app">Start Tracking</string>
+    <string name="onboarding_import_mmbackup">Import .mmbackup File</string>
 
     <!-- Overview -->
     <string name="overview_net_worth">Net Worth</string>
@@ -172,7 +173,16 @@
 
     <!-- Import / Export -->
     <string name="import_export_title">Import &amp; Export</string>
-    <string name="import_statement_button">Import Bank PDF / CSV / JSON</string>
+    <string name="import_statement_button">Import PDF / CSV / JSON / .mmbackup</string>
+    <string name="mmbackup_preview_title">Money Manager Backup (.mmbackup)</string>
+    <string name="mmbackup_preview_accounts_cats">%1$d active accounts (%2$d archived) • %3$d custom categories</string>
+    <string name="mmbackup_preview_records">%1$d expenses • %2$d income • %3$d transfers • %4$d balance adjustments</string>
+    <string name="mmbackup_mode_label">Import Mode</string>
+    <string name="mmbackup_mode_replace">Replace All Data</string>
+    <string name="mmbackup_mode_merge">Merge (Skip Duplicates)</string>
+    <string name="mmbackup_mode_replace_hint">Clears existing accounts and transactions before importing this backup.</string>
+    <string name="mmbackup_mode_merge_hint">Keeps existing data and skips records that were already imported.</string>
+    <string name="mmbackup_import_button">Import Backup</string>
     <string name="import_bank_detector">Statement Format</string>
     <string name="import_target_account">Target Account</string>
     <string name="import_preview_title">Import Preview</string>

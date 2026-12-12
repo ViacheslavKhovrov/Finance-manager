@@ -143,7 +143,8 @@ enum class ImportSource(val dbValue: String) {
     GENERIC_CSV("generic_csv"),
     OFX("ofx"),
     QIF("qif"),
-    JSON_BACKUP("json_backup");
+    JSON_BACKUP("json_backup"),
+    MMBACKUP("mmbackup");
 
     companion object {
         fun fromDb(value: String): ImportSource =

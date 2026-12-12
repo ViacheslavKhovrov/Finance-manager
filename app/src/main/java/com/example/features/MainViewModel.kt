@@ -32,6 +32,8 @@ import com.moneymanager.core.domain.TransactionRecord
 import com.moneymanager.core.domain.TransactionSplitRecord
 import com.moneymanager.core.domain.TransactionType
 import com.moneymanager.core.importexport.ImportExecutionResult
+import com.moneymanager.core.importexport.MmBackupImportMode
+import com.moneymanager.core.importexport.MmBackupImportResult
 import com.moneymanager.core.importexport.ParsedStatementTransaction
 import com.moneymanager.core.persistence.DemoDataSeeder
 import com.moneymanager.core.persistence.toDomain
@@ -660,6 +662,30 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
             val deleted = container.importExecutionService.rollbackImportBatch(batchId)
             refreshAnalytics()
             postStatusMessage("Rolled back $deleted imported transactions")
+        }
+    }
+
+    fun importMmBackup(
+        bytes: ByteArray,
+        fileName: String?,
+        mode: MmBackupImportMode,
+        onResult: (Result<MmBackupImportResult>) -> Unit = {},
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val outcome = runCatching {
+                container.mmBackupImporter.importBytes(bytes, fileName, mode)
+            }
+            outcome.onSuccess { res ->
+                refreshAnalytics()
+                val total = res.transactionsImported + res.transfersImported
+                val skippedSuffix = if (res.skippedDuplicates > 0) ", skipped ${res.skippedDuplicates}" else ""
+                postStatusMessage(
+                    "Imported ${res.accountsImported} accounts and $total records$skippedSuffix",
+                )
+            }.onFailure { err ->
+                postStatusMessage(err.message ?: "Failed to import .mmbackup file")
+            }
+            withContext(Dispatchers.Main) { onResult(outcome) }
         }
     }
 

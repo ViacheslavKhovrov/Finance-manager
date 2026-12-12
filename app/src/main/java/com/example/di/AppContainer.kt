@@ -21,6 +21,7 @@ import com.moneymanager.core.importexport.FreedomPdfParser
 import com.moneymanager.core.importexport.HalykPdfParser
 import com.moneymanager.core.importexport.ImportExecutionService
 import com.moneymanager.core.importexport.KaspiPdfParser
+import com.moneymanager.core.importexport.MmBackupImporter
 import com.moneymanager.core.importexport.ReceiptTextParser
 import com.moneymanager.core.importexport.UniversalCsvImporter
 import com.moneymanager.core.persistence.AppSettingEntity
@@ -66,6 +67,7 @@ class AppContainer(private val appContext: Context) {
     val receiptTextParser: ReceiptTextParser = ReceiptTextParser(ruleEngine)
     val importExecutionService: ImportExecutionService = ImportExecutionService(database, deduplicator, fxConverter)
     val backupService: BackupService = BackupService(database)
+    val mmBackupImporter: MmBackupImporter = MmBackupImporter(database, appContext.cacheDir, fxConverter)
 
     val deterministicAi: DeterministicFinanceAiProvider = DeterministicFinanceAiProvider()
     val geminiNanoAi: GeminiNanoAiProvider = GeminiNanoAiProvider(appContext, deterministicAi)

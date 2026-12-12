@@ -75,10 +75,10 @@ class FxConverter(private val db: MoneyManagerDatabase? = null) {
     ): Long {
         if (amountMinor == 0L) return 0L
         require(rateMicros > 0L) { "rateMicros must be positive: $rateMicros" }
-        val fromMajor = BigDecimal.valueOf(amountMinor, fromExponent.coerceIn(0, 4))
+        val fromMajor = BigDecimal.valueOf(amountMinor, fromExponent.coerceIn(0, 8))
         val rateDecimal = BigDecimal.valueOf(rateMicros, 6)
         val toMajor = fromMajor.multiply(rateDecimal)
-        return toMajor.movePointRight(toExponent.coerceIn(0, 4))
+        return toMajor.movePointRight(toExponent.coerceIn(0, 8))
             .setScale(0, RoundingMode.HALF_EVEN)
             .longValueExact()
     }

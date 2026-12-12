@@ -121,6 +121,9 @@ interface CategoryDao {
 
     @Upsert
     suspend fun upsertAll(categories: List<CategoryEntity>)
+
+    @Query("DELETE FROM categories WHERE is_system = 0")
+    suspend fun deleteNonSystem()
 }
 
 @Dao
@@ -365,11 +368,17 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions ORDER BY occurred_at DESC LIMIT :limit OFFSET :offset")
     suspend fun getBatchForBackup(limit: Int, offset: Int): List<TransactionEntity>
 
+    @Query("SELECT import_hash FROM transactions WHERE import_hash IS NOT NULL")
+    suspend fun getAllImportHashes(): List<String>
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(transaction: TransactionEntity)
 
     @Upsert
     suspend fun upsert(transaction: TransactionEntity)
+
+    @Upsert
+    suspend fun upsertAll(transactions: List<TransactionEntity>)
 
     @Update
     suspend fun update(transaction: TransactionEntity)
