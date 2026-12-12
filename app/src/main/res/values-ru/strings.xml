@@ -1,0 +1,285 @@
+<resources>
+    <string name="app_name">MoneyManager</string>
+    <string name="widget_label">MoneyManager Капитал</string>
+    <string name="widget_description">Чистый капитал, итоги месяца и быстрые действия</string>
+    <string name="notification_listener_label">MoneyManager Захват платежей</string>
+
+    <!-- Navigation tabs -->
+    <string name="tab_overview">Обзор</string>
+    <string name="tab_activity">Операции</string>
+    <string name="tab_insights">Аналитика</string>
+    <string name="tab_accounts">Счета</string>
+
+    <!-- Top bar & common actions -->
+    <string name="action_add">Добавить</string>
+    <string name="action_ask_ai">Спросить AI</string>
+    <string name="action_settings">Настройки</string>
+    <string name="action_save">Сохранить</string>
+    <string name="action_cancel">Отмена</string>
+    <string name="action_delete">Удалить</string>
+    <string name="action_edit">Изменить</string>
+    <string name="action_duplicate">Дублировать</string>
+    <string name="action_close">Закрыть</string>
+    <string name="action_back">Назад</string>
+    <string name="action_confirm">Подтвердить</string>
+    <string name="action_done">Готово</string>
+    <string name="action_apply">Применить</string>
+    <string name="action_skip">Настроить позже</string>
+    <string name="action_continue">Продолжить</string>
+    <string name="action_load_demo">Загрузить демо-данные</string>
+    <string name="action_reset_data">Сбросить все данные</string>
+    <string name="action_refresh">Обновить</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_title_step1">Добро пожаловать в MoneyManager</string>
+    <string name="onboarding_subtitle_step1">100% приватный локальный учёт финансов с поддержкой банков Казахстана.</string>
+    <string name="onboarding_select_currency">Базовая валюта</string>
+    <string name="onboarding_select_accounts">Выберите стартовые счета</string>
+    <string name="onboarding_opening_balance_hint">Начальный остаток (необязательно)</string>
+    <string name="onboarding_title_step2">Удобный автоимпорт</string>
+    <string name="onboarding_subtitle_step2">Автозахват push-уведомлений Kaspi, Freedom, Halyk и Google Pay на устройстве или импорт PDF-выписок через «Поделиться».</string>
+    <string name="onboarding_enable_listener">Открыть доступ к уведомлениям</string>
+    <string name="onboarding_pdf_tip">Совет: в Kaspi.kz, Freedom Banker или Halyk нажмите «Поделиться выпиской» → MoneyManager.</string>
+    <string name="onboarding_start_app">Начать учёт</string>
+
+    <!-- Overview -->
+    <string name="overview_net_worth">Чистый капитал</string>
+    <string name="overview_tap_to_mask">Нажмите на сумму, чтобы скрыть или показать</string>
+    <string name="overview_inbox_banner_title">Нужна проверка Inbox</string>
+    <string name="overview_inbox_banner_subtitle">Баланс счетов уже обновлён. Укажите категории для новых операций.</string>
+    <string name="overview_financial_month">Финансовый месяц</string>
+    <string name="overview_income">Доходы</string>
+    <string name="overview_expense">Расходы</string>
+    <string name="overview_net">Сальдо</string>
+    <string name="overview_accounts">Счета</string>
+    <string name="overview_ai_insights">Умные инсайты</string>
+    <string name="overview_upcoming_bills">Ближайшие списания (14 дн.)</string>
+    <string name="overview_no_upcoming">На ближайшие 14 дней списаний не запланировано.</string>
+    <string name="overview_no_accounts">Добавьте первый счёт или загрузите демо-данные Казахстана.</string>
+
+    <!-- Inbox -->
+    <string name="inbox_title">Проверка Inbox</string>
+    <string name="inbox_empty">Всё разобрано! Новых операций для проверки нет.</string>
+    <string name="inbox_approve">Подтвердить</string>
+    <string name="inbox_learn_rule">Запомнить правило на будущее</string>
+    <string name="inbox_select_category">Выберите категорию</string>
+
+    <!-- Activity -->
+    <string name="activity_mode_list">Список</string>
+    <string name="activity_mode_calendar">Календарь</string>
+    <string name="activity_search_hint">Поиск по магазину, заметке...</string>
+    <string name="activity_empty_title">Операций пока нет</string>
+    <string name="activity_empty_subtitle">Нажмите +, чтобы записать расход за 3 секунды, или импортируйте выписку.</string>
+    <string name="activity_uncategorized">Без категории</string>
+    <string name="activity_pending_badge">Inbox</string>
+    <string name="activity_reconciled_badge">Сверено</string>
+    <string name="activity_split_badge">Сплит</string>
+
+    <!-- Transaction Detail & Splits -->
+    <string name="tx_detail_title">Детали операции</string>
+    <string name="tx_merchant_label">Магазин / Получатель</string>
+    <string name="tx_note_label">Заметка</string>
+    <string name="tx_account_label">Счёт</string>
+    <string name="tx_category_label">Категория</string>
+    <string name="tx_date_label">Дата</string>
+    <string name="tx_splits_title">Разделить операцию</string>
+    <string name="tx_splits_button">Разделить</string>
+    <string name="tx_splits_add_row">Добавить часть</string>
+    <string name="tx_splits_clear">Убрать разделение</string>
+    <string name="tx_splits_remaining">Осталось распределить</string>
+    <string name="tx_splits_balanced">Сумма сходится</string>
+
+    <!-- Quick Add & OCR -->
+    <string name="quick_add_expense">Расход</string>
+    <string name="quick_add_income">Доход</string>
+    <string name="quick_add_transfer">Перевод</string>
+    <string name="quick_add_from_account">Со счёта</string>
+    <string name="quick_add_to_account">На счёт</string>
+    <string name="quick_add_receive_amount">Сумма зачисления</string>
+    <string name="quick_add_scan_receipt">Сканировать чек</string>
+    <string name="quick_add_ocr_currency_mismatch">Валюта чека (%1$s) отличается от валюты счёта (%2$s).</string>
+    <string name="quick_add_ocr_success">Чек распознан</string>
+    <string name="quick_add_ocr_no_amount">Не удалось найти итоговую сумму на чеке.</string>
+
+    <!-- Insights & Budgets -->
+    <string name="insights_tab_reports">Отчёты</string>
+    <string name="insights_tab_budgets">Бюджеты</string>
+    <string name="insights_spending_by_category">Расходы по категориям</string>
+    <string name="insights_cash_flow">Доходы и расходы (6 мес.)</string>
+    <string name="insights_net_worth_trend">Динамика капитала</string>
+    <string name="insights_no_expenses">За выбранный период расходов нет.</string>
+    <string name="budget_add">Новый бюджет</string>
+    <string name="budget_name">Название бюджета</string>
+    <string name="budget_limit">Лимит на месяц</string>
+    <string name="budget_rollover">Переносить остаток (Rollover)</string>
+    <string name="budget_rollover_badge">Rollover</string>
+    <string name="budget_pace_label">Темп месяца %1$d%%</string>
+    <string name="budget_spent_of">%1$s из %2$s</string>
+    <string name="budget_over_limit">Перерасход</string>
+    <string name="budget_near_limit">Почти исчерпан</string>
+    <string name="budget_empty">Создайте месячный бюджет, чтобы отслеживать темп трат и перенос остатка.</string>
+    <string name="budget_all_categories">Все расходы</string>
+
+    <!-- Accounts, Credit Cards, Debts, Installments, Subscriptions -->
+    <string name="accounts_section_debit_cash">Дебетовые и наличные</string>
+    <string name="accounts_section_credit">Кредитные карты</string>
+    <string name="accounts_section_debts">Долги и рассрочки</string>
+    <string name="accounts_section_subscriptions">Подписки</string>
+    <string name="accounts_add_account">Новый счёт</string>
+    <string name="accounts_add_installment">Новая рассрочка</string>
+    <string name="accounts_add_debt">Новый долг</string>
+    <string name="accounts_add_subscription">Новая подписка</string>
+    <string name="account_edit_balance">Изменить баланс</string>
+    <string name="account_edit_title">Редактировать счёт</string>
+    <string name="account_name_label">Название счёта</string>
+    <string name="account_currency_label">Валюта</string>
+    <string name="account_target_balance">Новый баланс</string>
+    <string name="account_record_adjustment">Записать разницу в историю</string>
+    <string name="account_adjustment_hint">Если выключено, аккуратно сдвигает начальный остаток без лишней записи в ленте.</string>
+    <string name="account_bank_provider">Банк</string>
+    <string name="account_type">Тип счёта</string>
+    <string name="account_type_cash">Наличные</string>
+    <string name="account_type_debit_card">Дебетовая карта</string>
+    <string name="account_type_credit_card">Кредитная карта</string>
+    <string name="account_type_savings">Накопительный</string>
+    <string name="account_type_investment">Инвестиции</string>
+    <string name="account_last_four">Последние 4 цифры (необяз.)</string>
+    <string name="credit_limit_label">Кредитный лимит</string>
+    <string name="credit_due_day">Оплата до: %1$d числа</string>
+    <string name="credit_due_day_input">День оплаты</string>
+    <string name="credit_grace_days">Грейс: %1$d дн.</string>
+    <string name="credit_grace_days_input">Грейс (дн.)</string>
+    <string name="credit_utilization">Использовано %1$d%%</string>
+    <string name="debt_i_owe">Я должен</string>
+    <string name="debt_owed_to_me">Мне должны</string>
+    <string name="debt_counterparty_label">Кому / От кого</string>
+    <string name="amount_with_currency">Сумма (%1$s)</string>
+    <string name="debt_installment_badge">Рассрочка</string>
+    <string name="debt_record_payment">Внести платёж</string>
+    <string name="debt_settle">Закрыть долг</string>
+    <string name="debt_remaining">Остаток: %1$s</string>
+    <string name="installment_item_label">Покупка (Kaspi Red / 0-0-12)</string>
+    <string name="installment_total_amount">Полная стоимость</string>
+    <string name="installment_months_count">Срок в месяцах (напр. 12)</string>
+    <string name="sub_service_label">Сервис (напр. Яндекс Плюс, Spotify)</string>
+    <string name="sub_monthly_total">В месяц: %1$s</string>
+    <string name="sub_yearly_total">В год: %1$s</string>
+    <string name="sub_log_payment">Списать</string>
+    <string name="sub_next_due">След.: %1$s</string>
+    <string name="freq_monthly">Ежемесячно</string>
+    <string name="freq_yearly">Ежегодно</string>
+    <string name="freq_weekly">Еженедельно</string>
+
+    <!-- Import / Export -->
+    <string name="import_export_title">Импорт и экспорт</string>
+    <string name="import_statement_button">Импорт выписки PDF / CSV / JSON</string>
+    <string name="import_bank_detector">Формат выписки</string>
+    <string name="import_target_account">Целевой счёт</string>
+    <string name="import_preview_title">Предпросмотр импорта</string>
+    <string name="import_execute">Импортировать</string>
+    <string name="import_batches_title">История импорта</string>
+    <string name="import_rollback">Откатить импорт</string>
+    <string name="csv_mapper_title">Сопоставление колонок CSV</string>
+    <string name="csv_col_date">Колонка даты</string>
+    <string name="csv_col_amount">Колонка суммы</string>
+    <string name="csv_col_merchant">Колонка описания</string>
+    <string name="export_sqlite">Экспорт базы (.sqlite)</string>
+    <string name="export_json">Экспорт резервной копии (.json)</string>
+    <string name="export_json_encrypted">Зашифрованный бэкап (AES-256)</string>
+    <string name="export_csv">Экспорт таблицы (.csv)</string>
+    <string name="backup_password_label">Пароль шифрования</string>
+    <string name="backup_password_hint">Защита AES-256-GCM + PBKDF2</string>
+
+    <!-- AI Assistant -->
+    <string name="ai_chat_title">Финансовый помощник</string>
+    <string name="ai_input_hint">Спросите о тратах, счетах, рассрочках...</string>
+    <string name="ai_chip_spending">Куда ушли деньги?</string>
+    <string name="ai_chip_bills">Что спишется скоро?</string>
+    <string name="ai_chip_installments">Нагрузка по рассрочкам</string>
+    <string name="ai_chip_overspending">Где я переплачиваю?</string>
+    <string name="ai_clear_chat">Очистить чат</string>
+    <string name="ai_badge_offline">Офлайн</string>
+    <string name="ai_badge_on_device">На устройстве</string>
+    <string name="ai_settings_title">Помощник и приватность</string>
+    <string name="ai_mode_offline">Встроенный офлайн-анализ</string>
+    <string name="ai_mode_offline_desc">Работает мгновенно без интернета. Данные не покидают телефон.</string>
+    <string name="ai_mode_nano">Локальная умная модель</string>
+    <string name="ai_mode_nano_desc">Использует встроенный ИИ устройства при наличии, иначе офлайн-анализ.</string>
+    <string name="ai_mode_cloud">Свой облачный ключ (по желанию)</string>
+    <string name="ai_mode_cloud_desc">Выключено по умолчанию. Номера карт, ИИН, телефоны и заметки удаляются до отправки; передаются только итоги по категориям.</string>
+    <string name="ai_cloud_provider">Сервис</string>
+    <string name="ai_cloud_endpoint">Адрес сервера (только HTTPS)</string>
+    <string name="ai_cloud_model">Модель</string>
+    <string name="ai_cloud_api_key">Личный API-ключ (Android Keystore)</string>
+    <string name="ai_privacy_guarantee">Ключ шифруется в Android Keystore и никогда не сохраняется в базе данных.</string>
+
+    <!-- Settings & Security -->
+    <string name="settings_title">Настройки</string>
+    <string name="settings_general">Основные</string>
+    <string name="settings_language">Язык приложения</string>
+    <string name="settings_language_system">Системный</string>
+    <string name="settings_language_ru">Русский</string>
+    <string name="settings_language_en">English</string>
+    <string name="settings_theme">Тема оформления</string>
+    <string name="settings_theme_light">Светлая</string>
+    <string name="settings_theme_dark">Тёмная</string>
+    <string name="settings_theme_system">Системная</string>
+    <string name="settings_base_currency">Базовая валюта</string>
+    <string name="settings_first_day">День начала финансового месяца</string>
+    <string name="settings_fx_rates">Курсы валют (НБРК и ЕЦБ)</string>
+    <string name="settings_sync_rates">Обновить курсы сейчас</string>
+    <string name="settings_automation">Автоматизация и данные</string>
+    <string name="settings_notification_capture">Автозахват уведомлений банков</string>
+    <string name="settings_notification_capture_desc">Локально читает пуши Kaspi, Freedom, Halyk и Google Pay.</string>
+    <string name="settings_merchant_rules">Правила мерчантов</string>
+    <string name="settings_import_export">Импорт и резервные копии</string>
+    <string name="settings_ai">AI-помощник и приватность</string>
+    <string name="settings_security">Безопасность и напоминания</string>
+    <string name="settings_biometric_lock">Вход по отпечатку / лицу</string>
+    <string name="settings_budget_alerts" formatted="false">Уведомления о бюджетах (80% / 100%)</string>
+    <string name="settings_bill_alerts">Напоминания о списаниях</string>
+    <string name="settings_demo_section">Демо-данные (Казахстан)</string>
+    <string name="settings_reset_confirm_body">Удалить все локальные счета, операции, бюджеты, долги и правила?</string>
+    <string name="lock_screen_title">MoneyManager защищён</string>
+    <string name="lock_screen_subtitle">Подтвердите личность для доступа к финансам</string>
+    <string name="lock_screen_unlock">Разблокировать</string>
+
+    <!-- Merchant Rules -->
+    <string name="rules_title">Правила мерчантов</string>
+    <string name="rules_add">Новое правило</string>
+    <string name="rules_pattern">Текст для поиска</string>
+    <string name="rules_display_name">Красивое название</string>
+    <string name="rules_empty">Пока нет своих правил. Разбирайте Inbox, чтобы правила запоминались автоматически.</string>
+
+    <!-- Widget -->
+    <string name="widget_quick_add">Добавить</string>
+    <string name="widget_ask_ai">Спросить AI</string>
+    <string name="widget_empty_hint">Откройте MoneyManager</string>
+
+    <!-- Plurals (Russian one/few/many/other) -->
+    <plurals name="inbox_pending_count">
+        <item quantity="one">%1$d операция ждёт в Inbox</item>
+        <item quantity="few">%1$d операции ждут в Inbox</item>
+        <item quantity="many">%1$d операций ждут в Inbox</item>
+        <item quantity="other">%1$d операций ждут в Inbox</item>
+    </plurals>
+    <plurals name="installments_remaining">
+        <item quantity="one">Остался %1$d платёж</item>
+        <item quantity="few">Осталось %1$d платежа</item>
+        <item quantity="many">Осталось %1$d платежей</item>
+        <item quantity="other">Осталось %1$d платежей</item>
+    </plurals>
+    <plurals name="days_until_due">
+        <item quantity="zero">Сегодня</item>
+        <item quantity="one">Через %1$d день</item>
+        <item quantity="few">Через %1$d дня</item>
+        <item quantity="many">Через %1$d дней</item>
+        <item quantity="other">Через %1$d дней</item>
+    </plurals>
+    <plurals name="transactions_count">
+        <item quantity="one">%1$d операция</item>
+        <item quantity="few">%1$d операции</item>
+        <item quantity="many">%1$d операций</item>
+        <item quantity="other">%1$d операций</item>
+    </plurals>
+</resources>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <!-- Local-first privacy: exclude financial SQLite DB and Keystore secrets from automatic cloud backup -->
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="mm_secure_secrets.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="mm_secure_secrets.xml" />
+    </device-transfer>
+</data-extraction-rules>

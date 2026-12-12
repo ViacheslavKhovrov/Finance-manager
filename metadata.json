@@ -1,0 +1,8 @@
+{
+  "name": "MoneyManager",
+  "description": "Local-first personal finance manager for Kazakhstan banks (Kaspi, Freedom, Halyk) with multi-currency tracking, budgets, installments, PDF/CSV import, receipt OCR, and privacy-first AI insights.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

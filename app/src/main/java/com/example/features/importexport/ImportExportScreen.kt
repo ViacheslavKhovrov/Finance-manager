@@ -1,0 +1,643 @@
+package com.example.features.importexport
+
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.designsystem.AppTheme
+import com.example.designsystem.MoneyText
+import com.example.designsystem.SectionHeader
+import com.example.features.MainUiState
+import com.example.features.MainViewModel
+import com.moneymanager.core.domain.ImportSource
+import com.moneymanager.core.domain.TransactionType
+import com.moneymanager.core.importexport.CsvColumnMapping
+import com.moneymanager.core.importexport.CsvPreview
+import com.moneymanager.core.importexport.ParsedStatementTransaction
+import com.moneymanager.core.importexport.PdfTextExtractor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
+import java.io.File
+
+private enum class StatementFormatOption(val label: String) {
+    AUTO("Auto"),
+    KASPI_PDF("Kaspi PDF"),
+    FREEDOM_PDF("Freedom PDF"),
+    HALYK_PDF("Halyk PDF"),
+    CSV("Universal CSV"),
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ImportExportScreen(
+    state: MainUiState,
+    viewModel: MainViewModel,
+    initialStagedFile: File? = null,
+    onConsumeStagedFile: () -> Unit = {},
+    onBack: () -> Unit,
+) {
+    BackHandler(onBack = onBack)
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var formatOption by remember { mutableStateOf(StatementFormatOption.AUTO) }
+    var targetAccountId by remember(state.accounts) {
+        mutableStateOf(state.accounts.firstOrNull()?.account?.id.orEmpty())
+    }
+    var selectedFileName by remember { mutableStateOf<String?>(null) }
+    var parsedRows by remember { mutableStateOf<List<ParsedStatementTransaction>>(emptyList()) }
+    var detectedSource by remember { mutableStateOf(ImportSource.GENERIC_CSV) }
+
+    // CSV interactive column mapper state
+    var csvRawBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var csvPreview by remember { mutableStateOf<CsvPreview?>(null) }
+    var csvDateCol by remember { mutableIntStateOf(0) }
+    var csvAmountCol by remember { mutableIntStateOf(1) }
+    var csvMerchantCol by remember { mutableIntStateOf(2) }
+
+    // Encrypted JSON backup restore / export password dialogs
+    var pendingRestoreBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var showDecryptDialog by remember { mutableStateOf(false) }
+    var showEncryptDialog by remember { mutableStateOf(false) }
+    var backupPassword by remember { mutableStateOf("") }
+    var pendingExportEncryptedUri by remember { mutableStateOf<Uri?>(null) }
+
+    fun processFileBytes(fileName: String, bytes: ByteArray) {
+        selectedFileName = fileName
+        csvRawBytes = null
+        csvPreview = null
+        parsedRows = emptyList()
+
+        scope.launch(Dispatchers.IO) {
+            val lower = fileName.lowercase()
+            if (lower.endsWith(".json")) {
+                if (viewModel.container.backupService.isEncryptedBackup(bytes)) {
+                    withContext(Dispatchers.Main) {
+                        pendingRestoreBytes = bytes
+                        backupPassword = ""
+                        showDecryptDialog = true
+                    }
+                } else {
+                    runCatching {
+                        val restored = viewModel.container.backupService.restoreJsonBytes(bytes)
+                        viewModel.refreshAnalytics()
+                        viewModel.postStatusMessage("Restored $restored transactions from JSON backup")
+                    }.onFailure { err ->
+                        viewModel.postStatusMessage(err.message ?: "Failed to restore JSON backup")
+                    }
+                }
+                return@launch
+            }
+
+            if (lower.endsWith(".csv") || formatOption == StatementFormatOption.CSV) {
+                val preview = viewModel.container.csvImporter.inspect(bytes, state.baseCurrency)
+                val parsed = viewModel.container.csvImporter.parse(bytes, preview.suggestedMapping)
+                withContext(Dispatchers.Main) {
+                    csvRawBytes = bytes
+                    csvPreview = preview
+                    csvDateCol = preview.suggestedMapping.dateColumn
+                    csvAmountCol = preview.suggestedMapping.amountColumn
+                    csvMerchantCol = preview.suggestedMapping.merchantColumn
+                    parsedRows = parsed.transactions
+                    detectedSource = ImportSource.GENERIC_CSV
+                }
+                return@launch
+            }
+
+            // PDF statement parsing via PDFBox-Android (strictly on-device)
+            runCatching {
+                val text = PdfTextExtractor.extractText(context, ByteArrayInputStream(bytes))
+                val lowerText = text.lowercase()
+                val result = when (formatOption) {
+                    StatementFormatOption.KASPI_PDF -> viewModel.container.kaspiPdfParser.parseText(text)
+                    StatementFormatOption.FREEDOM_PDF -> viewModel.container.freedomPdfParser.parseText(text)
+                    StatementFormatOption.HALYK_PDF -> viewModel.container.halykPdfParser.parseText(text)
+                    else -> when {
+                        lowerText.contains("kaspi") || lowerText.contains("каспи") ->
+                            viewModel.container.kaspiPdfParser.parseText(text)
+                        lowerText.contains("freedom") || lowerText.contains("фридом") ->
+                            viewModel.container.freedomPdfParser.parseText(text)
+                        lowerText.contains("halyk") || lowerText.contains("халык") ->
+                            viewModel.container.halykPdfParser.parseText(text)
+                        else -> viewModel.container.kaspiPdfParser.parseText(text)
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    parsedRows = result.transactions
+                    detectedSource = result.source
+                    result.detectedCardLastFour?.let { last4 ->
+                        state.accounts.firstOrNull { it.account.lastFourDigits == last4 }?.let { matched ->
+                            targetAccountId = matched.account.id
+                        }
+                    }
+                    if (result.transactions.isEmpty()) {
+                        viewModel.postStatusMessage("No transactions recognized in PDF statement")
+                    }
+                }
+            }.onFailure { err ->
+                viewModel.postStatusMessage(err.message ?: "Failed to read PDF statement")
+            }
+        }
+    }
+
+    LaunchedEffect(initialStagedFile) {
+        val staged = initialStagedFile ?: return@LaunchedEffect
+        val bytes = withContext(Dispatchers.IO) { runCatching { staged.readBytes() }.getOrNull() }
+        if (bytes != null) {
+            processFileBytes(staged.name, bytes)
+            withContext(Dispatchers.IO) { viewModel.container.sharedImportInbox.consume(staged) }
+        }
+        onConsumeStagedFile()
+    }
+
+    val openDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "statement"
+                if (bytes != null) {
+                    withContext(Dispatchers.Main) { processFileBytes(name, bytes) }
+                }
+            }
+        }
+    }
+
+    val exportSqliteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/x-sqlite3"),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val tempFile = File(context.cacheDir, "moneymanager_snapshot.sqlite")
+                    viewModel.container.backupService.exportSqliteSnapshot(tempFile)
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        tempFile.inputStream().use { it.copyTo(out) }
+                    }
+                    tempFile.delete()
+                    viewModel.postStatusMessage("Exported SQLite snapshot")
+                }.onFailure { viewModel.postStatusMessage(it.message ?: "SQLite export failed") }
+            }
+        }
+    }
+
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val bytes = viewModel.container.backupService.exportJsonBytes(password = null)
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    viewModel.postStatusMessage("Exported JSON backup")
+                }.onFailure { viewModel.postStatusMessage(it.message ?: "JSON export failed") }
+            }
+        }
+    }
+
+    val exportEncryptedJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            pendingExportEncryptedUri = uri
+            backupPassword = ""
+            showEncryptDialog = true
+        }
+    }
+
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv"),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val bytes = viewModel.container.backupService.exportCsvWithBom()
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    viewModel.postStatusMessage("Exported UTF-8 BOM CSV spreadsheet")
+                }.onFailure { viewModel.postStatusMessage(it.message ?: "CSV export failed") }
+            }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.import_export_title)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("import_export_back")) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(AppTheme.SpacingMd),
+            verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingMd),
+        ) {
+            // Import section
+            item {
+                SectionHeader(title = stringResource(R.string.import_bank_detector))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm)) {
+                    items(StatementFormatOption.entries) { opt ->
+                        FilterChip(
+                            selected = formatOption == opt,
+                            onClick = { formatOption = opt },
+                            label = { Text(opt.label) },
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(AppTheme.SpacingSm))
+                Button(
+                    onClick = {
+                        openDocumentLauncher.launch(
+                            arrayOf("application/pdf", "text/csv", "text/comma-separated-values", "application/json", "*/*"),
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("import_pick_file_button"),
+                ) {
+                    Icon(Icons.Rounded.FileUpload, contentDescription = null)
+                    Spacer(modifier = Modifier.width(AppTheme.SpacingSm))
+                    Text(stringResource(R.string.import_statement_button))
+                }
+            }
+
+            // Interactive CSV Column Mapper
+            if (csvPreview != null && csvRawBytes != null) {
+                item {
+                    val preview = csvPreview!!
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.medium,
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(AppTheme.SpacingMd),
+                            verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm),
+                        ) {
+                            Text(
+                                text = "${stringResource(R.string.csv_mapper_title)} (${preview.detectedCharset}, '${preview.detectedDelimiter}')",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            CsvColumnSelectorRow(
+                                label = stringResource(R.string.csv_col_date),
+                                headers = preview.headers,
+                                selectedIndex = csvDateCol,
+                                onSelect = { csvDateCol = it },
+                            )
+                            CsvColumnSelectorRow(
+                                label = stringResource(R.string.csv_col_amount),
+                                headers = preview.headers,
+                                selectedIndex = csvAmountCol,
+                                onSelect = { csvAmountCol = it },
+                            )
+                            CsvColumnSelectorRow(
+                                label = stringResource(R.string.csv_col_merchant),
+                                headers = preview.headers,
+                                selectedIndex = csvMerchantCol,
+                                onSelect = { csvMerchantCol = it },
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        val mapping = CsvColumnMapping(
+                                            dateColumn = csvDateCol,
+                                            amountColumn = csvAmountCol,
+                                            merchantColumn = csvMerchantCol,
+                                            defaultCurrency = state.baseCurrency,
+                                        )
+                                        val reparsed = viewModel.container.csvImporter.parse(csvRawBytes!!, mapping)
+                                        withContext(Dispatchers.Main) { parsedRows = reparsed.transactions }
+                                    }
+                                },
+                                modifier = Modifier.testTag("csv_apply_mapping_button"),
+                            ) {
+                                Text(stringResource(R.string.action_apply))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Parsed Preview & Execute
+            if (parsedRows.isNotEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.medium,
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(AppTheme.SpacingMd),
+                            verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm),
+                        ) {
+                            Text(
+                                text = "${stringResource(R.string.import_preview_title)} (${parsedRows.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = stringResource(R.string.import_target_account),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm)) {
+                                items(state.accounts, key = { it.account.id }) { acc ->
+                                    FilterChip(
+                                        selected = targetAccountId == acc.account.id,
+                                        onClick = { targetAccountId = acc.account.id },
+                                        label = { Text(acc.account.name) },
+                                    )
+                                }
+                            }
+                            parsedRows.take(5).forEach { row ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "${row.occurredDate} • ${row.normalizedMerchant ?: row.rawMerchant}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    MoneyText(
+                                        amountMinor = if (row.type == TransactionType.EXPENSE) -row.amountMinor else row.amountMinor,
+                                        currencyCode = row.currencyCode,
+                                        style = MaterialTheme.typography.titleSmall,
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    if (targetAccountId.isNotBlank()) {
+                                        viewModel.executeStatementImport(
+                                            accountId = targetAccountId,
+                                            source = detectedSource,
+                                            fileName = selectedFileName,
+                                            rows = parsedRows,
+                                        ) { res ->
+                                            parsedRows = emptyList()
+                                            csvPreview = null
+                                            viewModel.postStatusMessage(
+                                                "Imported ${res.importedCount}, reconciled ${res.reconciledCount}, skipped ${res.skippedDuplicateCount}",
+                                            )
+                                        }
+                                    }
+                                },
+                                enabled = targetAccountId.isNotBlank(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("import_execute_button"),
+                            ) {
+                                Text(stringResource(R.string.import_execute))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Export & Backups
+            item {
+                SectionHeader(title = stringResource(R.string.settings_import_export))
+                Column(verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm)) {
+                    OutlinedButton(
+                        onClick = { exportSqliteLauncher.launch("moneymanager_backup.sqlite") },
+                        modifier = Modifier.fillMaxWidth().height(50.dp).testTag("export_sqlite_button"),
+                    ) {
+                        Icon(Icons.Rounded.SaveAlt, contentDescription = null)
+                        Spacer(modifier = Modifier.width(AppTheme.SpacingSm))
+                        Text(stringResource(R.string.export_sqlite))
+                    }
+                    OutlinedButton(
+                        onClick = { exportJsonLauncher.launch("moneymanager_backup.json") },
+                        modifier = Modifier.fillMaxWidth().height(50.dp).testTag("export_json_button"),
+                    ) {
+                        Icon(Icons.Rounded.SaveAlt, contentDescription = null)
+                        Spacer(modifier = Modifier.width(AppTheme.SpacingSm))
+                        Text(stringResource(R.string.export_json))
+                    }
+                    OutlinedButton(
+                        onClick = { exportEncryptedJsonLauncher.launch("moneymanager_encrypted_backup.json") },
+                        modifier = Modifier.fillMaxWidth().height(50.dp).testTag("export_encrypted_json_button"),
+                    ) {
+                        Icon(Icons.Rounded.Lock, contentDescription = null)
+                        Spacer(modifier = Modifier.width(AppTheme.SpacingSm))
+                        Text(stringResource(R.string.export_json_encrypted))
+                    }
+                    OutlinedButton(
+                        onClick = { exportCsvLauncher.launch("moneymanager_transactions.csv") },
+                        modifier = Modifier.fillMaxWidth().height(50.dp).testTag("export_csv_button"),
+                    ) {
+                        Icon(Icons.Rounded.SaveAlt, contentDescription = null)
+                        Spacer(modifier = Modifier.width(AppTheme.SpacingSm))
+                        Text(stringResource(R.string.export_csv))
+                    }
+                }
+            }
+
+            // Import History & 1-Tap Rollback
+            if (state.importBatches.isNotEmpty()) {
+                item {
+                    SectionHeader(title = stringResource(R.string.import_batches_title))
+                }
+                items(state.importBatches, key = { it.id }) { batch ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.medium,
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(AppTheme.SpacingMd),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = batch.fileName ?: batch.source.dbValue,
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    text = "+${batch.importedCount} / ~${batch.reconciledCount} / skip ${batch.skippedCount}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(
+                                onClick = { viewModel.rollbackImportBatch(batch.id) },
+                                modifier = Modifier.testTag("rollback_batch_${batch.id}"),
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(stringResource(R.string.import_rollback))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEncryptDialog && pendingExportEncryptedUri != null) {
+        AlertDialog(
+            onDismissRequest = { showEncryptDialog = false },
+            title = { Text(stringResource(R.string.export_json_encrypted)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm)) {
+                    Text(stringResource(R.string.backup_password_hint))
+                    OutlinedTextField(
+                        value = backupPassword,
+                        onValueChange = { backupPassword = it },
+                        label = { Text(stringResource(R.string.backup_password_label)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val targetUri = pendingExportEncryptedUri!!
+                        val pwd = backupPassword
+                        showEncryptDialog = false
+                        scope.launch(Dispatchers.IO) {
+                            runCatching {
+                                val bytes = viewModel.container.backupService.exportJsonBytes(password = pwd)
+                                context.contentResolver.openOutputStream(targetUri)?.use { it.write(bytes) }
+                                viewModel.postStatusMessage("Exported encrypted AES-256 backup")
+                            }.onFailure { viewModel.postStatusMessage(it.message ?: "Encrypted export failed") }
+                        }
+                    },
+                    enabled = backupPassword.length >= 6,
+                ) {
+                    Text(stringResource(R.string.action_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEncryptDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+
+    if (showDecryptDialog && pendingRestoreBytes != null) {
+        AlertDialog(
+            onDismissRequest = { showDecryptDialog = false },
+            title = { Text(stringResource(R.string.backup_password_label)) },
+            text = {
+                OutlinedTextField(
+                    value = backupPassword,
+                    onValueChange = { backupPassword = it },
+                    label = { Text(stringResource(R.string.backup_password_label)) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val bytes = pendingRestoreBytes!!
+                        val pwd = backupPassword
+                        showDecryptDialog = false
+                        scope.launch(Dispatchers.IO) {
+                            runCatching {
+                                val restored = viewModel.container.backupService.restoreJsonBytes(bytes, pwd)
+                                viewModel.refreshAnalytics()
+                                viewModel.postStatusMessage("Restored $restored transactions")
+                            }.onFailure { viewModel.postStatusMessage(it.message ?: "Wrong password or invalid backup") }
+                        }
+                    },
+                    enabled = backupPassword.isNotBlank(),
+                ) {
+                    Text(stringResource(R.string.action_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDecryptDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CsvColumnSelectorRow(
+    label: String,
+    headers: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(text = label, style = MaterialTheme.typography.labelLarge)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(AppTheme.SpacingXs)) {
+            items(headers.indices.toList()) { idx ->
+                FilterChip(
+                    selected = selectedIndex == idx,
+                    onClick = { onSelect(idx) },
+                    label = { Text(headers[idx].ifBlank { "Col ${idx + 1}" }) },
+                )
+            }
+        }
+    }
+}
