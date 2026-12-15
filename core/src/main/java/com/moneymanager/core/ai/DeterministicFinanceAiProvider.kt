@@ -474,6 +474,208 @@ class DeterministicFinanceAiProvider : FinanceAiProvider {
         return AiResponse(text = text, providerLabel = label, isPrivateOnDevice = true)
     }
 
+    fun generateOfflineReport(
+        language: AiLanguage,
+        snapshot: AnalyticsSnapshot,
+    ): SavedAiReport {
+        val base = snapshot.baseCurrencyCode
+        val periodLabel = "${DateFormatting.formatLocalDate(snapshot.currentPeriod.range.startDate)} – ${DateFormatting.formatLocalDate(snapshot.currentPeriod.range.endDate)}"
+        val incFmt = MoneyFormatting.format(snapshot.currentPeriod.incomeMinor, base, stripZeroDecimals = true)
+        val expFmt = MoneyFormatting.format(snapshot.currentPeriod.expenseMinor, base, stripZeroDecimals = true)
+        val netFmt = MoneyFormatting.format(snapshot.currentPeriod.netMinor, base, showPlusSign = true, stripZeroDecimals = true)
+        val nwFmt = MoneyFormatting.format(snapshot.netWorthMinor, base, stripZeroDecimals = true)
+        val savingsPct = if (snapshot.currentPeriod.incomeMinor > 0L) {
+            BigDecimal(snapshot.currentPeriod.netMinor).multiply(BigDecimal(100))
+                .divide(BigDecimal(snapshot.currentPeriod.incomeMinor), 0, RoundingMode.HALF_EVEN)
+                .toInt()
+        } else 0
+        val topCategories = snapshot.currentPeriod.categoryBreakdown.take(5)
+
+        val title = if (language == AiLanguage.RU) "Финансовый отчёт за период" else "Period Financial Report"
+        val summary = if (language == AiLanguage.RU) {
+            "Доходы $incFmt, расходы $expFmt, сальдо $netFmt. Чистый капитал: $nwFmt."
+        } else {
+            "Income $incFmt, expenses $expFmt, net $netFmt. Net worth: $nwFmt."
+        }
+        val highlights = buildList {
+            if (language == AiLanguage.RU) {
+                add("Сальдо: $netFmt" + if (snapshot.currentPeriod.incomeMinor > 0L) " ($savingsPct% сбережений)" else "")
+                topCategories.firstOrNull()?.let {
+                    add("Топ категория: ${it.categoryName} (${it.sharePct}%)")
+                }
+                if (snapshot.anomalies.isNotEmpty()) {
+                    val a = snapshot.anomalies.first()
+                    add("Рост трат: ${a.categoryName} (+${a.increasePct}%)")
+                }
+                if (snapshot.upcomingBills14Days.isNotEmpty()) {
+                    add("Ближайшие платежи (14 дн.): ${snapshot.upcomingBills14Days.size}")
+                }
+            } else {
+                add("Net cash flow: $netFmt" + if (snapshot.currentPeriod.incomeMinor > 0L) " ($savingsPct% saved)" else "")
+                topCategories.firstOrNull()?.let {
+                    add("Top category: ${it.categoryName} (${it.sharePct}%)")
+                }
+                if (snapshot.anomalies.isNotEmpty()) {
+                    val a = snapshot.anomalies.first()
+                    add("Spending spike: ${a.categoryName} (+${a.increasePct}%)")
+                }
+                if (snapshot.upcomingBills14Days.isNotEmpty()) {
+                    add("Upcoming bills (14d): ${snapshot.upcomingBills14Days.size}")
+                }
+            }
+        }
+
+        val body = buildString {
+            if (language == AiLanguage.RU) {
+                appendLine("## Итоги периода ($periodLabel)")
+                appendLine("- **Доходы:** $incFmt")
+                appendLine("- **Расходы:** $expFmt")
+                appendLine("- **Сальдо:** $netFmt" + if (snapshot.currentPeriod.incomeMinor > 0L) " (норма сбережений **$savingsPct%**)" else "")
+                appendLine("- **Чистый капитал:** $nwFmt")
+                if (topCategories.isNotEmpty()) {
+                    appendLine()
+                    appendLine("### Главные категории расходов")
+                    topCategories.forEach { cat ->
+                        val amt = MoneyFormatting.format(cat.amountMinor, base, stripZeroDecimals = true)
+                        appendLine("- **${cat.categoryName}:** $amt (${cat.sharePct}%)")
+                    }
+                }
+                if (snapshot.anomalies.isNotEmpty()) {
+                    appendLine()
+                    appendLine("### Аномалии и зоны внимания")
+                    snapshot.anomalies.forEach { a ->
+                        appendLine("- **${a.categoryName}:** рост +${a.increasePct}% к среднему за 3 месяца")
+                    }
+                }
+            } else {
+                appendLine("## Period Summary ($periodLabel)")
+                appendLine("- **Income:** $incFmt")
+                appendLine("- **Expenses:** $expFmt")
+                appendLine("- **Net Cash Flow:** $netFmt" + if (snapshot.currentPeriod.incomeMinor > 0L) " (**$savingsPct%** savings rate)" else "")
+                appendLine("- **Net Worth:** $nwFmt")
+                if (topCategories.isNotEmpty()) {
+                    appendLine()
+                    appendLine("### Top Expense Categories")
+                    topCategories.forEach { cat ->
+                        val amt = MoneyFormatting.format(cat.amountMinor, base, stripZeroDecimals = true)
+                        appendLine("- **${cat.categoryName}:** $amt (${cat.sharePct}%)")
+                    }
+                }
+                if (snapshot.anomalies.isNotEmpty()) {
+                    appendLine()
+                    appendLine("### Spending Spikes to Watch")
+                    snapshot.anomalies.forEach { a ->
+                        appendLine("- **${a.categoryName}:** +${a.increasePct}% above 3-month average")
+                    }
+                }
+            }
+        }.trim()
+
+        val chart = if (topCategories.isNotEmpty()) {
+            AiMiniChart(
+                title = if (language == AiLanguage.RU) "Расходы по категориям" else "Spending by Category",
+                currencyCode = base,
+                bars = topCategories.map { AiChartBar(it.categoryName, it.amountMinor, it.sharePct, it.colorHex) },
+            )
+        } else null
+
+        return SavedAiReport(
+            id = java.util.UUID.randomUUID().toString(),
+            title = title,
+            periodLabel = periodLabel,
+            summary = summary,
+            bodyMarkdown = body,
+            highlights = highlights,
+            chart = chart,
+            createdAtIso = DateFormatting.nowUtcIso(),
+            providerLabel = if (language == AiLanguage.RU) "Локальный анализ" else "On-Device AI",
+        )
+    }
+
+    fun generateOfflineBudgets(
+        language: AiLanguage,
+        snapshot: AnalyticsSnapshot,
+        categories: List<com.moneymanager.core.domain.CategoryRecord>,
+    ): List<AiBudgetDraft> {
+        val base = snapshot.baseCurrencyCode
+        val existingCatIds = snapshot.budgets.mapNotNull { it.budget.categoryId }.toSet()
+        val breakdown = snapshot.currentPeriod.categoryBreakdown
+            .filter { it.categoryId != null && it.amountMinor > 0L }
+
+        val drafts = mutableListOf<AiBudgetDraft>()
+        val candidates = breakdown.filter { it.categoryId !in existingCatIds }.ifEmpty { breakdown }.take(4)
+
+        candidates.forEach { item ->
+            val cat = categories.firstOrNull { it.id == item.categoryId }
+            val suggestedLimit = roundBudgetLimit(
+                rawMinor = BigDecimal(item.amountMinor)
+                    .multiply(BigDecimal("1.10"))
+                    .setScale(0, RoundingMode.HALF_EVEN)
+                    .longValueExact(),
+                currencyCode = base,
+            )
+            if (suggestedLimit > 0L) {
+                drafts.add(
+                    AiBudgetDraft(
+                        name = cat?.name ?: item.categoryName,
+                        categoryId = item.categoryId,
+                        categoryName = cat?.name ?: item.categoryName,
+                        limitMinor = suggestedLimit,
+                        currencyCode = base,
+                        periodType = "monthly",
+                        rolloverEnabled = false,
+                        rationale = if (language == AiLanguage.RU) {
+                            "На основе текущих расходов (${item.sharePct}%)"
+                        } else {
+                            "Based on current spending (${item.sharePct}% share)"
+                        },
+                    )
+                )
+            }
+        }
+
+        if (drafts.isEmpty() && snapshot.currentPeriod.incomeMinor > 0L) {
+            val overallLimit = roundBudgetLimit(
+                rawMinor = BigDecimal(snapshot.currentPeriod.incomeMinor)
+                    .multiply(BigDecimal("0.75"))
+                    .setScale(0, RoundingMode.HALF_EVEN)
+                    .longValueExact(),
+                currencyCode = base,
+            )
+            if (overallLimit > 0L) {
+                drafts.add(
+                    AiBudgetDraft(
+                        name = if (language == AiLanguage.RU) "Общий месячный бюджет" else "Overall Monthly Budget",
+                        categoryId = null,
+                        categoryName = null,
+                        limitMinor = overallLimit,
+                        currencyCode = base,
+                        periodType = "monthly",
+                        rolloverEnabled = false,
+                        rationale = if (language == AiLanguage.RU) "75% от текущего дохода" else "75% of current period income",
+                    )
+                )
+            }
+        }
+
+        return drafts
+    }
+
+    private fun roundBudgetLimit(rawMinor: Long, currencyCode: String): Long {
+        if (rawMinor <= 0L) return 0L
+        val exp = com.moneymanager.core.domain.CurrencyCode.exponentFor(currencyCode)
+        val major = MoneyFormatting.minorToMajor(rawMinor, exp)
+        val step = when {
+            major >= BigDecimal("100000") -> BigDecimal("5000")
+            major >= BigDecimal("10000") -> BigDecimal("1000")
+            major >= BigDecimal("1000") -> BigDecimal("100")
+            major >= BigDecimal("100") -> BigDecimal("10")
+            else -> BigDecimal.ONE
+        }
+        val roundedMajor = major.divide(step, 0, RoundingMode.CEILING).multiply(step)
+        return AiActionParser.majorToMinor(roundedMajor, currencyCode) ?: rawMinor
+    }
+
     private fun findMentionedCategory(
         normalizedQuestion: String,
         snapshot: AnalyticsSnapshot,

@@ -40,10 +40,14 @@ object PrivacyScrubber {
      * Builds a strictly scrubbed, aggregate-only financial summary for optional cloud AI providers.
      * Never includes raw merchant logs, personal notes, account numbers, or card identifiers.
      */
-    fun buildAggregateContext(snapshot: AnalyticsSnapshot): String {
+    fun buildAggregateContext(
+        snapshot: AnalyticsSnapshot,
+        categories: List<com.moneymanager.core.domain.CategoryRecord> = emptyList(),
+    ): String {
         val base = snapshot.baseCurrencyCode
         val sb = StringBuilder()
         sb.appendLine("Currency: $base")
+        sb.appendLine("Period: ${DateFormatting.formatLocalDate(snapshot.currentPeriod.range.startDate)} to ${DateFormatting.formatLocalDate(snapshot.currentPeriod.range.endDate)}")
         sb.appendLine("Net Worth: ${MoneyFormatting.format(snapshot.netWorthMinor, base, stripZeroDecimals = true)}")
         sb.appendLine("Period Income: ${MoneyFormatting.format(snapshot.currentPeriod.incomeMinor, base, stripZeroDecimals = true)}")
         sb.appendLine("Period Expense: ${MoneyFormatting.format(snapshot.currentPeriod.expenseMinor, base, stripZeroDecimals = true)}")
@@ -52,23 +56,41 @@ object PrivacyScrubber {
         sb.appendLine("Installments Monthly Load: ${MoneyFormatting.format(snapshot.installmentsMonthlyLoadMinor, base, stripZeroDecimals = true)}")
 
         if (snapshot.currentPeriod.categoryBreakdown.isNotEmpty()) {
-            sb.appendLine("Top Expense Categories:")
-            snapshot.currentPeriod.categoryBreakdown.take(8).forEach { cat ->
-                sb.appendLine("- ${scrub(cat.categoryName)}: ${MoneyFormatting.format(cat.amountMinor, base, stripZeroDecimals = true)} (${cat.sharePct}%)")
+            sb.appendLine("Top Expense Categories (current period):")
+            snapshot.currentPeriod.categoryBreakdown.take(10).forEach { cat ->
+                val idTag = cat.categoryId?.let { " [id=$it]" } ?: ""
+                sb.appendLine("- ${scrub(cat.categoryName)}$idTag: ${MoneyFormatting.format(cat.amountMinor, base, stripZeroDecimals = true)} (${cat.sharePct}%)")
+            }
+        }
+
+        val expenseCategories = categories.filter { it.kind == com.moneymanager.core.domain.CategoryKind.EXPENSE }
+        if (expenseCategories.isNotEmpty()) {
+            sb.appendLine("Available Expense Categories for Budgets (use exact id):")
+            expenseCategories.take(25).forEach { cat ->
+                sb.appendLine("- id=${cat.id} | name=${scrub(cat.name)}")
             }
         }
 
         if (snapshot.budgets.isNotEmpty()) {
-            sb.appendLine("Budgets:")
+            sb.appendLine("Existing Budgets:")
             snapshot.budgets.forEach { bp ->
-                sb.appendLine("- ${scrub(bp.budget.name)}: ${bp.spentPct}% used (pace ${bp.pacePct}%)")
+                val limitFmt = MoneyFormatting.format(bp.effectiveLimitMinor, bp.budget.currencyCode, stripZeroDecimals = true)
+                val catTag = bp.budget.categoryId?.let { " [categoryId=$it]" } ?: " [all categories]"
+                sb.appendLine("- ${scrub(bp.budget.name)}$catTag: limit $limitFmt, ${bp.spentPct}% used (pace ${bp.pacePct}%)")
             }
         }
 
         if (snapshot.anomalies.isNotEmpty()) {
             sb.appendLine("Spending Spikes (+30% vs 3-mo avg):")
             snapshot.anomalies.forEach { a ->
-                sb.appendLine("- ${scrub(a.categoryName)}: +${a.increasePct}%")
+                sb.appendLine("- ${scrub(a.categoryName)} [id=${a.categoryId}]: +${a.increasePct}% (current ${MoneyFormatting.format(a.currentMinor, base, stripZeroDecimals = true)}, 3-mo avg ${MoneyFormatting.format(a.threeMonthAvgMinor, base, stripZeroDecimals = true)})")
+            }
+        }
+
+        if (snapshot.cashFlow6Months.isNotEmpty()) {
+            sb.appendLine("Recent Cash Flow History:")
+            snapshot.cashFlow6Months.forEach { pt ->
+                sb.appendLine("- ${pt.label}: income ${MoneyFormatting.format(pt.incomeMinor, base, stripZeroDecimals = true)}, expense ${MoneyFormatting.format(pt.expenseMinor, base, stripZeroDecimals = true)}, net ${MoneyFormatting.format(pt.netMinor, base, showPlusSign = true, stripZeroDecimals = true)}")
             }
         }
 

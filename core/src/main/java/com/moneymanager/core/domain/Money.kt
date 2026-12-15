@@ -102,13 +102,27 @@ object MoneyFormatting {
             .longValueExact()
     }
 
+    private val commaThousandsRegex = Regex("""^-?\d{1,3}(,\d{3})+$""")
+
     fun parseMajorToMinor(rawInput: String, exponent: Int = 2): Long? {
-        val cleaned = rawInput
+        val noSpaces = rawInput
             .replace("\u00A0", "")
+            .replace("\u202F", "")
+            .replace("\u2009", "")
             .replace(" ", "")
-            .replace(",", ".")
             .trim()
-        if (cleaned.isEmpty()) return null
+        if (noSpaces.isEmpty()) return null
+        val cleaned = when {
+            noSpaces.contains(',') && noSpaces.contains('.') -> {
+                if (noSpaces.lastIndexOf('.') > noSpaces.lastIndexOf(',')) {
+                    noSpaces.replace(",", "")
+                } else {
+                    noSpaces.replace(".", "").replace(",", ".")
+                }
+            }
+            commaThousandsRegex.matches(noSpaces) -> noSpaces.replace(",", "")
+            else -> noSpaces.replace(",", ".")
+        }
         val decimal = cleaned.toBigDecimalOrNull() ?: return null
         return runCatching { majorToMinor(decimal, exponent) }.getOrNull()
     }

@@ -1,6 +1,7 @@
 package com.moneymanager.core.ai
 
 import com.moneymanager.core.services.AnalyticsSnapshot
+import kotlinx.serialization.Serializable
 
 enum class AiLanguage {
     EN,
@@ -57,6 +58,7 @@ enum class GeminiThinkingEffort(val dbValue: String) {
     }
 }
 
+@Serializable
 data class AiChartBar(
     val label: String,
     val amountMinor: Long,
@@ -64,6 +66,7 @@ data class AiChartBar(
     val colorHex: String,
 )
 
+@Serializable
 data class AiMiniChart(
     val title: String,
     val currencyCode: String,
@@ -84,11 +87,38 @@ enum class InsightSeverity {
     POSITIVE,
 }
 
+@Serializable
+data class SavedAiReport(
+    val id: String,
+    val title: String,
+    val periodLabel: String,
+    val summary: String,
+    val bodyMarkdown: String,
+    val highlights: List<String> = emptyList(),
+    val chart: AiMiniChart? = null,
+    val createdAtIso: String,
+    val providerLabel: String,
+)
+
+@Serializable
+data class AiBudgetDraft(
+    val name: String,
+    val categoryId: String? = null,
+    val categoryName: String? = null,
+    val limitMinor: Long,
+    val currencyCode: String,
+    val periodType: String = "monthly",
+    val rolloverEnabled: Boolean = false,
+    val rationale: String = "",
+)
+
 data class AiResponse(
     val text: String,
     val chart: AiMiniChart? = null,
     val providerLabel: String,
     val isPrivateOnDevice: Boolean = true,
+    val savedReportDraft: SavedAiReport? = null,
+    val budgetDrafts: List<AiBudgetDraft> = emptyList(),
 )
 
 interface FinanceAiProvider {

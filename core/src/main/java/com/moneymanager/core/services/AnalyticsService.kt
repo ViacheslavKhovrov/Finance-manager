@@ -1,15 +1,18 @@
 package com.moneymanager.core.services
 
+import com.moneymanager.core.domain.AccountAssetMetadata
 import com.moneymanager.core.domain.AccountType
 import com.moneymanager.core.domain.AppSettingKeys
 import com.moneymanager.core.domain.BudgetPeriodType
 import com.moneymanager.core.domain.BudgetProgress
+import com.moneymanager.core.domain.ChartGranularity
 import com.moneymanager.core.domain.CurrencyCode
 import com.moneymanager.core.domain.DateFormatting
 import com.moneymanager.core.domain.DateRange
 import com.moneymanager.core.domain.DebtDirection
 import com.moneymanager.core.domain.DebtKind
 import com.moneymanager.core.domain.DebtStatus
+import com.moneymanager.core.domain.ReportTimeRange
 import com.moneymanager.core.domain.SpendingPeriodMode
 import com.moneymanager.core.domain.TransactionType
 import com.moneymanager.core.persistence.MoneyManagerDatabase
@@ -17,10 +20,14 @@ import com.moneymanager.core.persistence.WidgetAccountSummary
 import com.moneymanager.core.persistence.WidgetSnapshot
 import com.moneymanager.core.persistence.WidgetUpcomingBill
 import com.moneymanager.core.persistence.toDomain
+import kotlinx.serialization.json.Json
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
+import java.util.Locale
 
 data class CategoryBreakdownItem(
     val categoryId: String?,
@@ -35,12 +42,30 @@ data class MonthlyCashFlowPoint(
     val startDate: LocalDate,
     val incomeMinor: Long,
     val expenseMinor: Long,
-)
+) {
+    val netMinor: Long
+        get() = Math.subtractExact(incomeMinor, expenseMinor)
+}
 
 data class NetWorthPoint(
     val label: String,
     val date: LocalDate,
     val netWorthMinor: Long,
+)
+
+data class AccountBalancePoint(
+    val label: String,
+    val date: LocalDate,
+    val balanceMinor: Long,
+)
+
+data class AccountBalanceHistory(
+    val accountId: String,
+    val accountName: String,
+    val currencyCode: String,
+    val currentBalanceMinor: Long,
+    val periodChangeMinor: Long,
+    val points: List<AccountBalancePoint>,
 )
 
 data class SpendingAnomaly(
@@ -87,6 +112,10 @@ data class AnalyticsSnapshot(
     val anomalies: List<SpendingAnomaly>,
     val upcomingBills14Days: List<UpcomingBillItem>,
     val pendingInboxCount: Int,
+    val liquidCapitalMinor: Long = netWorthMinor,
+    val assetLoansMinor: Long = 0L,
+    val accountConvertedBalances: Map<String, Long> = emptyMap(),
+    val accountLoanConverted: Map<String, Long> = emptyMap(),
 )
 
 /**
@@ -98,6 +127,8 @@ class AnalyticsService(
     private val db: MoneyManagerDatabase,
     private val fxConverter: FxConverter = FxConverter(db),
 ) {
+    private val metadataJson = Json { ignoreUnknownKeys = true }
+
     suspend fun baseCurrency(): String {
         return db.appSettingDao().getValue(AppSettingKeys.BASE_CURRENCY) ?: CurrencyCode.KZT
     }
@@ -107,16 +138,43 @@ class AnalyticsService(
             ?.toIntOrNull()?.coerceIn(1, 28) ?: 1
     }
 
+    private suspend fun loadAssetMetadataMap(): Map<String, AccountAssetMetadata> {
+        val raw = db.appSettingDao().getValue(AppSettingKeys.ACCOUNT_ASSET_METADATA_JSON)
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            metadataJson.decodeFromString<Map<String, AccountAssetMetadata>>(raw)
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun isLiquidAccount(type: AccountType, currencyCode: String, meta: AccountAssetMetadata?): Boolean {
+        if (currencyCode.uppercase(Locale.ROOT) in AccountType.CRYPTO_CURRENCIES) return false
+        return when (type) {
+            AccountType.CASH, AccountType.DEBIT_CARD, AccountType.CREDIT_CARD -> true
+            AccountType.SAVINGS, AccountType.DEPOSIT -> meta?.isNonWithdrawable != true
+            AccountType.INVESTMENT, AccountType.CRYPTO, AccountType.REAL_ESTATE, AccountType.VEHICLE -> false
+        }
+    }
+
     suspend fun computeNetWorth(baseCurrencyCode: String? = null): Long {
         val base = baseCurrencyCode ?: baseCurrency()
         val accounts = db.accountDao().getAll().filter { it.isArchived == 0 && it.includeInNetWorth == 1 }
         val balances = db.accountDao().getAllBalances().associateBy { it.accountId }
+        val metadataMap = loadAssetMetadataMap()
 
         var total = 0L
         for (acc in accounts) {
             val bal = balances[acc.id]?.currentBalanceMinor ?: acc.openingBalanceMinor
             val converted = fxConverter.convert(bal, acc.currencyCode, base).convertedMinor
             total = Math.addExact(total, converted)
+
+            val meta = metadataMap[acc.id]
+            val accType = AccountType.fromDb(acc.type)
+            if ((accType == AccountType.REAL_ESTATE || accType == AccountType.VEHICLE) &&
+                meta?.hasLoan == true && meta.loanRemainingMinor > 0L
+            ) {
+                val loanBase = fxConverter.convert(meta.loanRemainingMinor, acc.currencyCode, base).convertedMinor
+                total = Math.subtractExact(total, loanBase)
+            }
         }
 
         val activeDebts = db.debtDao().getAll().filter { it.status == DebtStatus.ACTIVE.dbValue }
@@ -132,6 +190,23 @@ class AnalyticsService(
             }
         }
         return total
+    }
+
+    suspend fun computeLiquidCapital(baseCurrencyCode: String? = null): Long {
+        val base = baseCurrencyCode ?: baseCurrency()
+        val accounts = db.accountDao().getAll().filter { it.isArchived == 0 && it.includeInNetWorth == 1 }
+        val balances = db.accountDao().getAllBalances().associateBy { it.accountId }
+        val metadataMap = loadAssetMetadataMap()
+
+        var liquid = 0L
+        for (acc in accounts) {
+            val accType = AccountType.fromDb(acc.type)
+            if (!isLiquidAccount(accType, acc.currencyCode, metadataMap[acc.id])) continue
+            val bal = balances[acc.id]?.currentBalanceMinor ?: acc.openingBalanceMinor
+            val converted = fxConverter.convert(bal, acc.currencyCode, base).convertedMinor
+            liquid = Math.addExact(liquid, converted)
+        }
+        return liquid
     }
 
     suspend fun computePeriodSummary(
@@ -238,24 +313,156 @@ class AnalyticsService(
     suspend fun computeCashFlow6Months(
         referenceDate: LocalDate = DateFormatting.todayUtc(),
         baseCurrencyCode: String? = null,
+    ): List<MonthlyCashFlowPoint> = computeCashFlow(ReportTimeRange.MONTH_6, referenceDate, baseCurrencyCode)
+
+    suspend fun computeCashFlow(
+        range: ReportTimeRange,
+        referenceDate: LocalDate = DateFormatting.todayUtc(),
+        baseCurrencyCode: String? = null,
+        customRange: DateRange? = null,
     ): List<MonthlyCashFlowPoint> {
         val base = baseCurrencyCode ?: baseCurrency()
+        if (range == ReportTimeRange.CUSTOM && customRange != null) {
+            return computeCashFlowForDateRange(customRange.startDate, customRange.endDate, base)
+        }
+
         val firstDay = firstDayOfMonth()
         val currentRange = DateFormatting.financialMonthRange(referenceDate, firstDay)
+
+        if (range == ReportTimeRange.ALL_TIME) {
+            val earliestIso = db.transactionDao().getEarliestOccurredAt()
+            val earliestDate = earliestIso?.let {
+                runCatching { DateFormatting.parseLocalDate(it.take(10)) }.getOrNull()
+            }
+            val start = if (earliestDate != null && earliestDate.isBefore(referenceDate.minusMonths(2))) {
+                earliestDate
+            } else {
+                referenceDate.minusMonths(5).withDayOfMonth(1)
+            }
+            return computeCashFlowForDateRange(start, referenceDate, base)
+        }
+
+        val monthCount = when (range) {
+            ReportTimeRange.MONTH_1 -> 1
+            ReportTimeRange.MONTH_3 -> 3
+            ReportTimeRange.MONTH_6 -> 6
+            ReportTimeRange.YEAR_1 -> 12
+            ReportTimeRange.ALL_TIME, ReportTimeRange.CUSTOM -> 6
+        }
+
         val ranges = mutableListOf<DateRange>()
         var cursor = currentRange
-        repeat(6) {
+        repeat(monthCount) {
             ranges.add(0, cursor)
             cursor = DateFormatting.previousFinancialMonthRange(cursor, firstDay)
         }
-        return ranges.map { range ->
-            val summary = computePeriodSummary(range, base)
-            val label = range.startDate.month.name.take(3).lowercase().replaceFirstChar { it.uppercase() }
+
+        val showYear = monthCount > 10
+        val monthFormatter = DateTimeFormatter.ofPattern(if (showYear) "MMM yy" else "MMM", Locale.getDefault())
+
+        return ranges.map { r ->
+            val summary = computePeriodSummary(r, base)
+            val label = monthFormatter.format(r.startDate).replaceFirstChar { it.uppercase() }
             MonthlyCashFlowPoint(
                 label = label,
-                startDate = range.startDate,
+                startDate = r.startDate,
                 incomeMinor = summary.incomeMinor,
                 expenseMinor = summary.expenseMinor,
+            )
+        }
+    }
+
+    suspend fun computeCashFlowForDateRange(
+        startDate: LocalDate,
+        endDate: LocalDate,
+        baseCurrencyCode: String? = null,
+    ): List<MonthlyCashFlowPoint> {
+        val base = baseCurrencyCode ?: baseCurrency()
+        val start = if (startDate.isAfter(endDate)) endDate else startDate
+        val end = if (startDate.isAfter(endDate)) startDate else endDate
+        val fullRange = DateRange(start, end)
+        val granularity = ChartGranularity.forDateRange(start, end)
+        val txs = db.transactionDao().getInDateRange(fullRange.startIsoUtc, fullRange.endIsoUtcExclusive)
+
+        data class BucketAcc(
+            val label: String,
+            val startDate: LocalDate,
+            var income: Long = 0L,
+            var expense: Long = 0L,
+        )
+
+        val buckets = LinkedHashMap<String, BucketAcc>()
+        val crossYear = start.year != end.year
+
+        when (granularity) {
+            ChartGranularity.DAYS -> {
+                val fmt = DateTimeFormatter.ofPattern(if (crossYear) "d MMM yy" else "d MMM", Locale.getDefault())
+                var d = start
+                while (!d.isAfter(end)) {
+                    val key = d.toString()
+                    buckets[key] = BucketAcc(
+                        label = fmt.format(d).replaceFirstChar { it.uppercase() },
+                        startDate = d,
+                    )
+                    d = d.plusDays(1)
+                }
+            }
+
+            ChartGranularity.MONTHS -> {
+                val fmt = DateTimeFormatter.ofPattern(if (crossYear) "MMM yy" else "MMM", Locale.getDefault())
+                var ym = YearMonth.from(start)
+                val endYm = YearMonth.from(end)
+                while (!ym.isAfter(endYm)) {
+                    val bucketStart = if (ym == YearMonth.from(start)) start else ym.atDay(1)
+                    buckets[ym.toString()] = BucketAcc(
+                        label = fmt.format(bucketStart).replaceFirstChar { it.uppercase() },
+                        startDate = bucketStart,
+                    )
+                    ym = ym.plusMonths(1)
+                }
+            }
+
+            ChartGranularity.YEARS -> {
+                for (year in start.year..end.year) {
+                    val bucketStart = if (year == start.year) start else LocalDate.of(year, 1, 1)
+                    buckets[year.toString()] = BucketAcc(
+                        label = year.toString(),
+                        startDate = bucketStart,
+                    )
+                }
+            }
+        }
+
+        for (tx in txs) {
+            val txType = TransactionType.fromDb(tx.type)
+            if (txType != TransactionType.INCOME && txType != TransactionType.EXPENSE) continue
+            val txDate = runCatching { DateFormatting.parseLocalDate(tx.occurredAt.take(10)) }.getOrNull() ?: continue
+            if (txDate.isBefore(start) || txDate.isAfter(end)) continue
+
+            val key = when (granularity) {
+                ChartGranularity.DAYS -> txDate.toString()
+                ChartGranularity.MONTHS -> YearMonth.from(txDate).toString()
+                ChartGranularity.YEARS -> txDate.year.toString()
+            }
+            val acc = buckets[key] ?: continue
+            val amountInBase = if (tx.baseCurrencyCode == base) {
+                tx.baseAmountMinor
+            } else {
+                fxConverter.convert(tx.amountMinor, tx.currencyCode, base).convertedMinor
+            }
+            if (txType == TransactionType.INCOME) {
+                acc.income = Math.addExact(acc.income, amountInBase)
+            } else {
+                acc.expense = Math.addExact(acc.expense, amountInBase)
+            }
+        }
+
+        return buckets.values.map { acc ->
+            MonthlyCashFlowPoint(
+                label = acc.label,
+                startDate = acc.startDate,
+                incomeMinor = acc.income,
+                expenseMinor = acc.expense,
             )
         }
     }
@@ -263,21 +470,189 @@ class AnalyticsService(
     suspend fun computeNetWorthHistory6Months(
         referenceDate: LocalDate = DateFormatting.todayUtc(),
         baseCurrencyCode: String? = null,
+    ): List<NetWorthPoint> = computeNetWorthHistory(ReportTimeRange.MONTH_6, referenceDate, baseCurrencyCode)
+
+    suspend fun computeNetWorthHistory(
+        range: ReportTimeRange,
+        referenceDate: LocalDate = DateFormatting.todayUtc(),
+        baseCurrencyCode: String? = null,
+        customRange: DateRange? = null,
     ): List<NetWorthPoint> {
         val base = baseCurrencyCode ?: baseCurrency()
         val currentNw = computeNetWorth(base)
-        val cashFlows = computeCashFlow6Months(referenceDate, base)
-        // Walk backwards from current net worth using monthly net cash flows
-        val points = MutableList(cashFlows.size) { index ->
-            NetWorthPoint(cashFlows[index].label, cashFlows[index].startDate, currentNw)
-        }
+        val cashFlows = computeCashFlow(range, referenceDate, base, customRange)
+        if (cashFlows.isEmpty()) return emptyList()
+
+        // If custom range ends strictly in the past, unwind cashflows after endDate so historical values are accurate
         var runningNw = currentNw
+        if (range == ReportTimeRange.CUSTOM && customRange != null) {
+            val end = if (customRange.startDate.isAfter(customRange.endDate)) customRange.startDate else customRange.endDate
+            if (end.isBefore(referenceDate)) {
+                val afterSummary = computePeriodSummary(DateRange(end.plusDays(1), referenceDate), base)
+                val afterDelta = Math.subtractExact(afterSummary.incomeMinor, afterSummary.expenseMinor)
+                runningNw = Math.subtractExact(runningNw, afterDelta)
+            }
+        }
+
+        if (cashFlows.size == 1) {
+            val only = cashFlows[0]
+            val delta = Math.subtractExact(only.incomeMinor, only.expenseMinor)
+            val startOfDayNw = Math.subtractExact(runningNw, delta)
+            return listOf(
+                NetWorthPoint(only.label, only.startDate, startOfDayNw),
+                NetWorthPoint(only.label, only.startDate, runningNw),
+            )
+        }
+
+        val points = MutableList(cashFlows.size) { index ->
+            NetWorthPoint(cashFlows[index].label, cashFlows[index].startDate, runningNw)
+        }
         for (i in cashFlows.lastIndex downTo 0) {
             points[i] = NetWorthPoint(cashFlows[i].label, cashFlows[i].startDate, runningNw)
             val netDelta = Math.subtractExact(cashFlows[i].incomeMinor, cashFlows[i].expenseMinor)
             runningNw = Math.subtractExact(runningNw, netDelta)
         }
         return points
+    }
+
+    suspend fun computeAccountBalanceHistory(
+        accountId: String,
+        range: ReportTimeRange,
+        referenceDate: LocalDate = DateFormatting.todayUtc(),
+        customRange: DateRange? = null,
+    ): AccountBalanceHistory? {
+        val acc = db.accountDao().getById(accountId) ?: return null
+        val txs = db.transactionDao().getForAccountChronological(accountId)
+        val currentBal = db.accountDao().getBalanceByAccountId(accountId)?.currentBalanceMinor
+            ?: acc.openingBalanceMinor
+
+        // Compute dated events with exact balance after each transaction
+        val datedBalances = mutableListOf<Pair<LocalDate, Long>>()
+        var running = acc.openingBalanceMinor
+        for (tx in txs) {
+            val txType = TransactionType.fromDb(tx.type)
+            var delta = 0L
+            if (tx.accountId == accountId) {
+                delta += when (txType) {
+                    TransactionType.INCOME, TransactionType.ADJUSTMENT_IN -> tx.amountMinor
+                    TransactionType.EXPENSE, TransactionType.ADJUSTMENT_OUT -> -tx.amountMinor
+                    TransactionType.TRANSFER -> -(tx.amountMinor + tx.feeMinor)
+                }
+            }
+            if (tx.counterAccountId == accountId && txType == TransactionType.TRANSFER) {
+                delta += (tx.counterAmountMinor ?: tx.amountMinor)
+            }
+            running = Math.addExact(running, delta)
+            val txDate = runCatching { DateFormatting.parseLocalDate(tx.occurredAt.take(10)) }
+                .getOrDefault(referenceDate)
+            datedBalances.add(txDate to running)
+        }
+
+        val earliestTxDate = datedBalances.firstOrNull()?.first ?: referenceDate.minusMonths(1)
+        val (startDate, endDate) = if (range == ReportTimeRange.CUSTOM && customRange != null) {
+            val s = if (customRange.startDate.isAfter(customRange.endDate)) customRange.endDate else customRange.startDate
+            val e = if (customRange.startDate.isAfter(customRange.endDate)) customRange.startDate else customRange.endDate
+            s to e
+        } else {
+            val s = when (range) {
+                ReportTimeRange.MONTH_1 -> referenceDate.minusDays(29)
+                ReportTimeRange.MONTH_3 -> referenceDate.minusMonths(3)
+                ReportTimeRange.MONTH_6 -> referenceDate.minusMonths(6)
+                ReportTimeRange.YEAR_1 -> referenceDate.minusMonths(12)
+                ReportTimeRange.ALL_TIME -> if (earliestTxDate.isBefore(referenceDate.minusDays(7))) {
+                    earliestTxDate
+                } else {
+                    referenceDate.minusMonths(1)
+                }
+                ReportTimeRange.CUSTOM -> referenceDate.minusMonths(3)
+            }
+            s to referenceDate
+        }
+
+        val granularity = ChartGranularity.forDateRange(startDate, endDate)
+        val crossYear = startDate.year != endDate.year
+
+        val sampleDates: List<LocalDate> = when (granularity) {
+            ChartGranularity.DAYS -> buildList {
+                var d = startDate
+                while (!d.isAfter(endDate)) {
+                    add(d)
+                    d = d.plusDays(1)
+                }
+            }
+
+            ChartGranularity.MONTHS -> buildList {
+                var ym = YearMonth.from(startDate)
+                val endYm = YearMonth.from(endDate)
+                while (!ym.isAfter(endYm)) {
+                    val sample = ym.atEndOfMonth().let { if (it.isAfter(endDate)) endDate else it }
+                    val clamped = if (sample.isBefore(startDate)) startDate else sample
+                    if (lastOrNull() != clamped) add(clamped)
+                    ym = ym.plusMonths(1)
+                }
+                if (lastOrNull() != endDate) add(endDate)
+            }
+
+            ChartGranularity.YEARS -> buildList {
+                for (year in startDate.year..endDate.year) {
+                    val yearEnd = LocalDate.of(year, 12, 31).let { if (it.isAfter(endDate)) endDate else it }
+                    val clamped = if (yearEnd.isBefore(startDate)) startDate else yearEnd
+                    if (lastOrNull() != clamped) add(clamped)
+                }
+                if (size < 2 && firstOrNull() != startDate) {
+                    add(0, startDate)
+                }
+            }
+        }
+
+        val labelPattern = when (granularity) {
+            ChartGranularity.DAYS -> if (crossYear) "d MMM yy" else "d MMM"
+            ChartGranularity.MONTHS -> if (crossYear) "MMM yy" else "MMM"
+            ChartGranularity.YEARS -> "yyyy"
+        }
+        val formatter = DateTimeFormatter.ofPattern(labelPattern, Locale.getDefault())
+
+        fun balanceOnOrBefore(date: LocalDate): Long {
+            var bal = acc.openingBalanceMinor
+            for ((d, b) in datedBalances) {
+                if (!d.isAfter(date)) bal = b else break
+            }
+            return bal
+        }
+
+        val points = if (sampleDates.size == 1) {
+            val d = sampleDates[0]
+            val startBal = balanceOnOrBefore(d.minusDays(1))
+            val endBal = if (!d.isBefore(referenceDate)) currentBal else balanceOnOrBefore(d)
+            val lbl = formatter.format(d).replaceFirstChar { it.uppercase() }
+            listOf(
+                AccountBalancePoint(label = lbl, date = d, balanceMinor = startBal),
+                AccountBalancePoint(label = lbl, date = d, balanceMinor = endBal),
+            )
+        } else {
+            sampleDates.mapIndexed { index, date ->
+                val bal = if (index == sampleDates.lastIndex && !date.isBefore(referenceDate)) {
+                    currentBal
+                } else {
+                    balanceOnOrBefore(date)
+                }
+                AccountBalancePoint(
+                    label = formatter.format(date).replaceFirstChar { it.uppercase() },
+                    date = date,
+                    balanceMinor = bal,
+                )
+            }
+        }
+        val endDisplayBalance = points.lastOrNull()?.balanceMinor ?: currentBal
+        val firstBal = points.firstOrNull()?.balanceMinor ?: endDisplayBalance
+        return AccountBalanceHistory(
+            accountId = acc.id,
+            accountName = acc.name,
+            currencyCode = acc.currencyCode,
+            currentBalanceMinor = endDisplayBalance,
+            periodChangeMinor = Math.subtractExact(endDisplayBalance, firstBal),
+            points = points,
+        )
     }
 
     suspend fun computeBudgetsProgress(
@@ -462,12 +837,36 @@ class AnalyticsService(
         val firstDay = firstDayOfMonth()
         val currentRange = DateFormatting.financialMonthRange(referenceDate, firstDay)
 
-        val accounts = db.accountDao().getAll().filter { it.isArchived == 0 && it.includeInNetWorth == 1 }
+        val allActiveAccounts = db.accountDao().getAll().filter { it.isArchived == 0 }
         val balances = db.accountDao().getAllBalances().associateBy { it.accountId }
+        val metadataMap = loadAssetMetadataMap()
+
         var accountsTotal = 0L
-        for (acc in accounts) {
+        var liquidCapital = 0L
+        var assetLoansTotal = 0L
+        val convertedBalances = LinkedHashMap<String, Long>()
+        val convertedLoans = LinkedHashMap<String, Long>()
+
+        for (acc in allActiveAccounts) {
             val bal = balances[acc.id]?.currentBalanceMinor ?: acc.openingBalanceMinor
-            accountsTotal = Math.addExact(accountsTotal, fxConverter.convert(bal, acc.currencyCode, base).convertedMinor)
+            val converted = fxConverter.convert(bal, acc.currencyCode, base).convertedMinor
+            convertedBalances[acc.id] = converted
+
+            val accType = AccountType.fromDb(acc.type)
+            val meta = metadataMap[acc.id]
+            if (acc.includeInNetWorth == 1) {
+                accountsTotal = Math.addExact(accountsTotal, converted)
+                if (isLiquidAccount(accType, acc.currencyCode, meta)) {
+                    liquidCapital = Math.addExact(liquidCapital, converted)
+                }
+                if ((accType == AccountType.REAL_ESTATE || accType == AccountType.VEHICLE) &&
+                    meta?.hasLoan == true && meta.loanRemainingMinor > 0L
+                ) {
+                    val loanBase = fxConverter.convert(meta.loanRemainingMinor, acc.currencyCode, base).convertedMinor
+                    convertedLoans[acc.id] = loanBase
+                    assetLoansTotal = Math.addExact(assetLoansTotal, loanBase)
+                }
+            }
         }
 
         val activeDebts = db.debtDao().getAll().filter { it.status == DebtStatus.ACTIVE.dbValue }
@@ -497,7 +896,10 @@ class AnalyticsService(
             }
         }
 
-        val netWorth = Math.subtractExact(Math.addExact(accountsTotal, debtsOwedToMe), debtsIOwe)
+        val netWorth = Math.subtractExact(
+            Math.subtractExact(Math.addExact(accountsTotal, debtsOwedToMe), debtsIOwe),
+            assetLoansTotal,
+        )
         val currentPeriod = computePeriodSummary(currentRange, base)
         val cashFlow = computeCashFlow6Months(referenceDate, base)
         val nwHistory = computeNetWorthHistory6Months(referenceDate, base)
@@ -522,6 +924,10 @@ class AnalyticsService(
             anomalies = anomalies,
             upcomingBills14Days = upcoming,
             pendingInboxCount = inboxCount,
+            liquidCapitalMinor = liquidCapital,
+            assetLoansMinor = assetLoansTotal,
+            accountConvertedBalances = convertedBalances,
+            accountLoanConverted = convertedLoans,
         )
     }
 

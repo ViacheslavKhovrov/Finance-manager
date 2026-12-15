@@ -77,7 +77,7 @@
         <!-- Optional on-device payment notification listener (Google Pay / Kaspi / Freedom / Halyk) -->
         <service
             android:name=".notifications.PaymentNotificationListenerService"
-            android:exported="false"
+            android:exported="true"
             android:label="@string/notification_listener_label"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>

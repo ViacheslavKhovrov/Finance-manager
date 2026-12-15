@@ -3,34 +3,46 @@ package com.example.features.quickadd
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,8 +52,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,10 +69,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.designsystem.AppTheme
@@ -78,6 +94,16 @@ import com.moneymanager.core.services.CreateTransactionRequest
 import com.moneymanager.core.services.FxConverter
 import com.moneymanager.core.services.SplitInput
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private enum class QuickAddPickerModal {
+    FROM_ACCOUNT,
+    TO_ACCOUNT,
+    CATEGORY,
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,6 +121,11 @@ fun QuickAddSheet(
 
     var tabIndex by remember { mutableIntStateOf(0) } // 0=Expense, 1=Income, 2=Transfer
     var expression by remember { mutableStateOf("") }
+    val today = remember { DateFormatting.todayUtc() }
+    var selectedDate by remember { mutableStateOf(today) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var activePicker by remember { mutableStateOf<QuickAddPickerModal?>(null) }
+
     var selectedAccountId by remember(accounts) { mutableStateOf(accounts.firstOrNull()?.account?.id.orEmpty()) }
     var counterAccountId by remember(accounts) {
         mutableStateOf(accounts.getOrNull(1)?.account?.id ?: accounts.firstOrNull()?.account?.id.orEmpty())
@@ -111,13 +142,22 @@ fun QuickAddSheet(
     var ocrStatusBanner by remember { mutableStateOf<String?>(null) }
     var detectedSource by remember { mutableStateOf(ImportSource.MANUAL) }
 
-    val fromAccount = accounts.firstOrNull { it.account.id == selectedAccountId }?.account
-    val toAccount = accounts.firstOrNull { it.account.id == counterAccountId }?.account
+    val fromAccountItem = accounts.firstOrNull { it.account.id == selectedAccountId }
+    val toAccountItem = accounts.firstOrNull { it.account.id == counterAccountId }
+    val fromAccount = fromAccountItem?.account
+    val toAccount = toAccountItem?.account
     val activeCurrency = fromAccount?.currencyCode ?: CurrencyCode.KZT
     val activeExponent = CurrencyCode.exponentFor(activeCurrency)
     val evaluatedMinor = remember(expression, activeExponent) {
         MoneyFormatting.evaluateCalculatorExpression(expression, activeExponent) ?: 0L
     }
+
+    val catList = remember(categories, tabIndex) {
+        categories.filter {
+            it.kind == if (tabIndex == 1) CategoryKind.INCOME else CategoryKind.EXPENSE
+        }
+    }
+    val selectedCategory = catList.firstOrNull { it.id == selectedCategoryId } ?: catList.firstOrNull()
 
     // Auto-calculate multi-currency transfer receive amount
     LaunchedEffect(tabIndex, evaluatedMinor, fromAccount?.currencyCode, toAccount?.currencyCode) {
@@ -233,37 +273,105 @@ fun QuickAddSheet(
                 )
             }
 
-            // Account Picker Row
-            Text(
-                text = if (tabIndex == 2) stringResource(R.string.quick_add_from_account) else stringResource(R.string.tx_account_label),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // Transaction Date Selector (Today / Yesterday / Custom Day)
+            val yesterday = remember(today) { today.minusDays(1) }
+            val isCustomDate = selectedDate != today && selectedDate != yesterday
+            val dateChipLabel = remember(selectedDate, isCustomDate) {
+                if (isCustomDate) {
+                    DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault()).format(selectedDate)
+                } else {
+                    null
+                }
+            }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(accounts, key = { it.account.id }) { item ->
+                item {
                     FilterChip(
-                        selected = selectedAccountId == item.account.id,
-                        onClick = { selectedAccountId = item.account.id },
-                        label = { Text("${item.account.name} (${CurrencyCode.symbolFor(item.account.currencyCode)})") },
+                        selected = selectedDate == today,
+                        onClick = { selectedDate = today },
+                        label = { Text(stringResource(R.string.period_today)) },
+                        modifier = Modifier.testTag("quick_add_date_today"),
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = selectedDate == yesterday,
+                        onClick = { selectedDate = yesterday },
+                        label = { Text(stringResource(R.string.quick_add_yesterday)) },
+                        modifier = Modifier.testTag("quick_add_date_yesterday"),
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = isCustomDate,
+                        onClick = { showDatePicker = true },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.CalendarMonth,
+                                contentDescription = stringResource(R.string.quick_add_pick_date),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        label = { Text(dateChipLabel ?: stringResource(R.string.quick_add_pick_date)) },
+                        modifier = Modifier.testTag("quick_add_date_picker_chip"),
                     )
                 }
             }
 
-            if (tabIndex == 2) {
-                Text(
-                    text = stringResource(R.string.quick_add_to_account),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(accounts.filter { it.account.id != selectedAccountId }, key = { it.account.id }) { item ->
-                        FilterChip(
-                            selected = counterAccountId == item.account.id,
-                            onClick = { counterAccountId = item.account.id },
-                            label = { Text("${item.account.name} (${CurrencyCode.symbolFor(item.account.currencyCode)})") },
+            // Vertical List Selector: Account
+            QuickAddSelectorRow(
+                label = if (tabIndex == 2) stringResource(R.string.quick_add_from_account) else stringResource(R.string.tx_account_label),
+                valueText = fromAccountItem?.let {
+                    "${it.account.name} · ${MoneyFormatter.format(it.currentBalanceMinor, it.account.currencyCode)}"
+                } ?: stringResource(R.string.quick_add_select_account),
+                leadingContent = {
+                    val accent = AppTheme.parseColorHex(fromAccount?.colorHex, MaterialTheme.colorScheme.primary)
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountBalanceWallet,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
-                }
+                },
+                onClick = { activePicker = QuickAddPickerModal.FROM_ACCOUNT },
+                modifier = Modifier.testTag("quick_add_account_selector"),
+            )
+
+            if (tabIndex == 2) {
+                // Vertical List Selector: To Account
+                QuickAddSelectorRow(
+                    label = stringResource(R.string.quick_add_to_account),
+                    valueText = toAccountItem?.let {
+                        "${it.account.name} · ${MoneyFormatter.format(it.currentBalanceMinor, it.account.currencyCode)}"
+                    } ?: stringResource(R.string.quick_add_select_account),
+                    leadingContent = {
+                        val accent = AppTheme.parseColorHex(toAccount?.colorHex, MaterialTheme.colorScheme.secondary)
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(accent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AccountBalanceWallet,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    },
+                    onClick = { activePicker = QuickAddPickerModal.TO_ACCOUNT },
+                    modifier = Modifier.testTag("quick_add_to_account_selector"),
+                )
+
                 if (fromAccount != null && toAccount != null && fromAccount.currencyCode != toAccount.currencyCode) {
                     OutlinedTextField(
                         value = manualCounterAmountText,
@@ -274,35 +382,22 @@ fun QuickAddSheet(
                     )
                 }
             } else {
-                // Category Chips Grid (Top categories in horizontal scroll)
-                val catList = categories.filter {
-                    it.kind == if (tabIndex == 1) CategoryKind.INCOME else CategoryKind.EXPENSE
-                }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(catList, key = { it.id }) { cat ->
-                        val selected = selectedCategoryId == cat.id
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (selected) MaterialTheme.colorScheme.primaryContainer
-                                    else MaterialTheme.colorScheme.surface
-                                )
-                                .clickable { selectedCategoryId = cat.id }
-                                .padding(horizontal = 10.dp, vertical = 8.dp)
-                                .testTag("quick_add_cat_${cat.id}"),
-                        ) {
-                            CategoryIconBadge(cat.iconName, cat.colorHex, size = 34.dp)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = cat.name.take(12),
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
+                // Vertical List Selector: Category
+                QuickAddSelectorRow(
+                    label = stringResource(R.string.tx_category_label),
+                    valueText = selectedCategory?.name ?: stringResource(R.string.quick_add_select_category),
+                    leadingContent = {
+                        if (selectedCategory != null) {
+                            CategoryIconBadge(
+                                iconName = selectedCategory.iconName,
+                                colorHex = selectedCategory.colorHex,
+                                size = 34.dp,
                             )
                         }
-                    }
-                }
+                    },
+                    onClick = { activePicker = QuickAddPickerModal.CATEGORY },
+                    modifier = Modifier.testTag("quick_add_category_selector"),
+                )
             }
 
             // Merchant + Action Chips (OCR & Splits)
@@ -383,7 +478,11 @@ fun QuickAddSheet(
                                 categoryId = if (txType == TransactionType.TRANSFER) null else selectedCategoryId,
                                 merchant = merchant.trim().ifBlank { null },
                                 note = note.trim().ifBlank { null },
-                                occurredAtIso = DateFormatting.nowUtcIso(),
+                                occurredAtIso = if (selectedDate == today) {
+                                    DateFormatting.nowUtcIso()
+                                } else {
+                                    DateFormatting.middayUtcIso(selectedDate)
+                                },
                                 source = detectedSource,
                                 splits = if (txType == TransactionType.EXPENSE && splits.size >= 2 && splits.sumOf { it.amountMinor } == evaluatedMinor) {
                                     splits
@@ -407,6 +506,82 @@ fun QuickAddSheet(
         }
     }
 
+    // Vertical Modal List Pickers
+    when (activePicker) {
+        QuickAddPickerModal.FROM_ACCOUNT -> {
+            AccountListPickerSheet(
+                title = if (tabIndex == 2) stringResource(R.string.quick_add_from_account) else stringResource(R.string.quick_add_select_account),
+                accounts = accounts,
+                selectedId = selectedAccountId,
+                onSelect = { accId ->
+                    selectedAccountId = accId
+                    if (tabIndex == 2 && counterAccountId == accId) {
+                        counterAccountId = accounts.firstOrNull { it.account.id != accId }?.account?.id.orEmpty()
+                    }
+                    activePicker = null
+                },
+                onDismiss = { activePicker = null },
+            )
+        }
+
+        QuickAddPickerModal.TO_ACCOUNT -> {
+            AccountListPickerSheet(
+                title = stringResource(R.string.quick_add_to_account),
+                accounts = accounts.filter { it.account.id != selectedAccountId },
+                selectedId = counterAccountId,
+                onSelect = { accId ->
+                    counterAccountId = accId
+                    activePicker = null
+                },
+                onDismiss = { activePicker = null },
+            )
+        }
+
+        QuickAddPickerModal.CATEGORY -> {
+            CategoryListPickerSheet(
+                title = stringResource(R.string.quick_add_select_category),
+                categories = catList,
+                selectedId = selectedCategoryId,
+                onSelect = { catId ->
+                    selectedCategoryId = catId
+                    activePicker = null
+                },
+                onDismiss = { activePicker = null },
+            )
+        }
+
+        null -> Unit
+    }
+
+    if (showDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = selectedDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            selectedDate = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+                        }
+                        showDatePicker = false
+                    },
+                    modifier = Modifier.testTag("quick_add_date_confirm_btn"),
+                ) {
+                    Text(stringResource(R.string.action_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+
     if (showSplitSheet && evaluatedMinor > 0L) {
         SplitTransactionSheet(
             totalAmountMinor = evaluatedMinor,
@@ -419,6 +594,222 @@ fun QuickAddSheet(
             },
             onDismiss = { showSplitSheet = false },
         )
+    }
+}
+
+@Composable
+private fun QuickAddSelectorRow(
+    label: String,
+    valueText: String,
+    leadingContent: @Composable () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            leadingContent()
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = valueText,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = label,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AccountListPickerSheet(
+    title: String,
+    accounts: List<AccountWithBalance>,
+    selectedId: String?,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = AppTheme.SpacingLg),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(horizontal = AppTheme.SpacingMd, vertical = AppTheme.SpacingSm),
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp),
+                contentPadding = PaddingValues(vertical = AppTheme.SpacingXs),
+            ) {
+                items(accounts, key = { it.account.id }) { item ->
+                    val isSelected = item.account.id == selectedId
+                    val accent = AppTheme.parseColorHex(item.account.colorHex, MaterialTheme.colorScheme.primary)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(item.account.id) }
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                                else Color.Transparent
+                            )
+                            .padding(horizontal = AppTheme.SpacingMd, vertical = 12.dp)
+                            .testTag("picker_account_${item.account.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(accent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AccountBalanceWallet,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.account.name,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = item.account.currencyCode,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        MoneyText(
+                            amountMinor = item.currentBalanceMinor,
+                            currencyCode = item.account.currencyCode,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CategoryListPickerSheet(
+    title: String,
+    categories: List<CategoryRecord>,
+    selectedId: String?,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = AppTheme.SpacingLg),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(horizontal = AppTheme.SpacingMd, vertical = AppTheme.SpacingSm),
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp),
+                contentPadding = PaddingValues(vertical = AppTheme.SpacingXs),
+            ) {
+                items(categories, key = { it.id }) { cat ->
+                    val isSelected = cat.id == selectedId
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(cat.id) }
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                                else Color.Transparent
+                            )
+                            .padding(horizontal = AppTheme.SpacingMd, vertical = 12.dp)
+                            .testTag("picker_category_${cat.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CategoryIconBadge(
+                            iconName = cat.iconName,
+                            colorHex = cat.colorHex,
+                            size = 38.dp,
+                        )
+                        Text(
+                            text = cat.name,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -487,6 +878,7 @@ fun SplitTransactionSheet(
     onDismiss: () -> Unit,
 ) {
     val exp = CurrencyCode.exponentFor(currencyCode)
+    var categoryPickerRowIndex by remember { mutableStateOf<Int?>(null) }
     val rows = remember(totalAmountMinor) {
         mutableStateListOf<EditableSplitRow>().apply {
             if (initialSplits.size >= 2) {
@@ -555,6 +947,7 @@ fun SplitTransactionSheet(
             )
 
             rows.forEachIndexed { idx, row ->
+                val selectedCat = categories.firstOrNull { it.id == row.categoryId }
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
                 ) {
@@ -573,15 +966,16 @@ fun SplitTransactionSheet(
                                 }
                             }
                         }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(categories, key = { it.id }) { cat ->
-                                FilterChip(
-                                    selected = row.categoryId == cat.id,
-                                    onClick = { rows[idx] = row.copy(categoryId = cat.id) },
-                                    label = { Text(cat.name) },
-                                )
-                            }
-                        }
+                        QuickAddSelectorRow(
+                            label = stringResource(R.string.tx_category_label),
+                            valueText = selectedCat?.name ?: stringResource(R.string.quick_add_select_category),
+                            leadingContent = {
+                                if (selectedCat != null) {
+                                    CategoryIconBadge(selectedCat.iconName, selectedCat.colorHex, size = 30.dp)
+                                }
+                            },
+                            onClick = { categoryPickerRowIndex = idx },
+                        )
                     }
                 }
             }
@@ -625,5 +1019,20 @@ fun SplitTransactionSheet(
             }
             Spacer(modifier = Modifier.height(AppTheme.SpacingMd))
         }
+    }
+
+    categoryPickerRowIndex?.let { rowIdx ->
+        CategoryListPickerSheet(
+            title = stringResource(R.string.quick_add_select_category),
+            categories = categories,
+            selectedId = rows.getOrNull(rowIdx)?.categoryId,
+            onSelect = { catId ->
+                rows.getOrNull(rowIdx)?.let { cur ->
+                    rows[rowIdx] = cur.copy(categoryId = catId)
+                }
+                categoryPickerRowIndex = null
+            },
+            onDismiss = { categoryPickerRowIndex = null },
+        )
     }
 }

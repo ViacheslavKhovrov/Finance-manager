@@ -92,6 +92,9 @@ interface AccountDao {
     @Query("UPDATE accounts SET opening_balance_minor = :openingBalanceMinor, updated_at = :updatedAt WHERE id = :accountId")
     suspend fun updateOpeningBalance(accountId: String, openingBalanceMinor: Long, updatedAt: String)
 
+    @Query("UPDATE accounts SET type = :type, icon_name = :iconName, updated_at = :updatedAt WHERE id = :accountId")
+    suspend fun updateType(accountId: String, type: String, iconName: String, updatedAt: String)
+
     @Query("UPDATE accounts SET is_archived = :isArchived, updated_at = :updatedAt WHERE id = :accountId")
     suspend fun setArchived(accountId: String, isArchived: Int, updatedAt: String)
 
@@ -340,6 +343,24 @@ interface TransactionDao {
         """
     )
     suspend fun getInDateRange(startIso: String, endIsoExclusive: String): List<TransactionEntity>
+
+    @Query(
+        """
+        SELECT * FROM transactions
+        WHERE status IN ('posted', 'pending_review')
+          AND (account_id = :accountId OR counter_account_id = :accountId)
+        ORDER BY occurred_at ASC, created_at ASC
+        """
+    )
+    suspend fun getForAccountChronological(accountId: String): List<TransactionEntity>
+
+    @Query(
+        """
+        SELECT MIN(occurred_at) FROM transactions
+        WHERE status IN ('posted', 'pending_review')
+        """
+    )
+    suspend fun getEarliestOccurredAt(): String?
 
     @Query("SELECT * FROM transactions WHERE id = :id")
     suspend fun getById(id: String): TransactionEntity?

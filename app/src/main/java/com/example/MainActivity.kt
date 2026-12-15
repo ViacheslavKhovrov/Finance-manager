@@ -74,7 +74,7 @@ import com.example.features.accounts.AccountsScreen
 import com.example.features.activity.ActivityScreen
 import com.example.features.activity.TransactionDetailSheet
 import com.example.features.ai.AiSettingsScreen
-import com.example.features.ai.FinanceAiChatSheet
+import com.example.features.ai.FinanceAiChatScreen
 import com.example.features.importexport.ImportExportScreen
 import com.example.features.insights.InsightsScreen
 import com.example.features.onboarding.OnboardingScreen
@@ -102,6 +102,7 @@ private enum class SecondaryRoute {
     IMPORT_EXPORT,
     MERCHANT_RULES,
     AI_SETTINGS,
+    AI_CHAT,
 }
 
 class MainActivity : FragmentActivity() {
@@ -212,6 +213,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.example.notifications.NotificationCaptureMonitor.requestRebindIfPermitted(this)
         val bioEnabled = viewModel.uiState.value.biometricLockEnabled
         BiometricLockManager.setSecureScreen(this, bioEnabled)
         if (bioEnabled && isLocked.value) {
@@ -290,7 +292,6 @@ private fun MoneyManagerAppShell(
     var activeTab by remember { mutableStateOf(MainTab.OVERVIEW) }
     var secondaryRoute by remember { mutableStateOf<SecondaryRoute?>(null) }
     var showQuickAddSheet by remember { mutableStateOf(false) }
-    var showAiChatSheet by remember { mutableStateOf(false) }
     var showInboxSheet by remember { mutableStateOf(false) }
     var selectedTxForDetail by remember { mutableStateOf<TransactionRecord?>(null) }
 
@@ -311,7 +312,7 @@ private fun MoneyManagerAppShell(
 
     LaunchedEffect(openAiChatTrigger) {
         if (openAiChatTrigger) {
-            showAiChatSheet = true
+            secondaryRoute = SecondaryRoute.AI_CHAT
             onConsumedAiChat()
         }
     }
@@ -373,6 +374,27 @@ private fun MoneyManagerAppShell(
             return
         }
 
+        SecondaryRoute.AI_CHAT -> {
+            FinanceAiChatScreen(
+                state = state,
+                onAsk = viewModel::askAi,
+                onNewChat = viewModel::startNewAiChat,
+                onSelectSession = viewModel::selectAiChatSession,
+                onDeleteSession = viewModel::deleteAiChatSession,
+                onUpdateGeminiConfig = viewModel::updateGeminiConfig,
+                onSaveMessageAsReport = viewModel::saveChatMessageAsReport,
+                onOpenReportsTab = { segment ->
+                    viewModel.setInsightsSegment(segment)
+                    activeTab = MainTab.INSIGHTS
+                    secondaryRoute = null
+                },
+                onOpenAiSettings = { secondaryRoute = SecondaryRoute.AI_SETTINGS },
+                onVoiceUnavailable = viewModel::postStatusMessage,
+                onBack = { secondaryRoute = null },
+            )
+            return
+        }
+
         null -> Unit
     }
 
@@ -383,7 +405,7 @@ private fun MoneyManagerAppShell(
                 title = { Text(stringResource(activeTab.labelRes)) },
                 actions = {
                     IconButton(
-                        onClick = { showAiChatSheet = true },
+                        onClick = { secondaryRoute = SecondaryRoute.AI_CHAT },
                         modifier = Modifier.testTag("topbar_ai_button"),
                     ) {
                         Icon(
@@ -474,7 +496,7 @@ private fun MoneyManagerAppShell(
                     onShiftPeriod = viewModel::shiftOverviewPeriod,
                     onSelectAnchorDate = viewModel::setOverviewAnchorDate,
                     onOpenInbox = { showInboxSheet = true },
-                    onOpenAiChat = { showAiChatSheet = true },
+                    onOpenAiChat = { secondaryRoute = SecondaryRoute.AI_CHAT },
                     contentPadding = innerPadding,
                 )
             }
@@ -493,7 +515,18 @@ private fun MoneyManagerAppShell(
             MainTab.INSIGHTS -> {
                 InsightsScreen(
                     state = state,
-                    onAskAi = { showAiChatSheet = true },
+                    onSelectSegment = viewModel::setInsightsSegment,
+                    onAskAi = { secondaryRoute = SecondaryRoute.AI_CHAT },
+                    onGenerateAiReport = { viewModel.generateAndSaveAiReport() },
+                    onDeleteAiReport = viewModel::deleteSavedAiReport,
+                    onGenerateAiBudgets = { viewModel.generateAndSaveAiBudgets() },
+                    onSelectCashFlowRange = viewModel::setCashFlowRange,
+                    onSelectCashFlowCustomRange = viewModel::setCashFlowCustomRange,
+                    onSelectNetWorthRange = viewModel::setNetWorthRange,
+                    onSelectNetWorthCustomRange = viewModel::setNetWorthCustomRange,
+                    onSelectReportAccount = viewModel::setReportAccount,
+                    onSelectAccountHistoryRange = viewModel::setAccountHistoryRange,
+                    onSelectAccountHistoryCustomRange = viewModel::setAccountHistoryCustomRange,
                     onCreateBudget = { name, catId, limitMinor, rollover ->
                         viewModel.createBudget(name, catId, state.baseCurrency, limitMinor, rollover)
                     },
@@ -506,11 +539,27 @@ private fun MoneyManagerAppShell(
                 AccountsScreen(
                     state = state,
                     onToggleMask = viewModel::toggleMaskAmounts,
-                    onCreateAccount = { name, type, bank, curr, opening, last4, cc ->
-                        viewModel.createAccount(name, type, bank, curr, opening, last4, cc)
+                    onCreateAccount = { name, type, bank, curr, opening, last4, cc, assetMeta ->
+                        viewModel.createAccount(
+                            name = name,
+                            type = type,
+                            bankProvider = bank,
+                            currencyCode = curr,
+                            openingBalanceMinor = opening,
+                            lastFourDigits = last4,
+                            creditCardDetails = cc,
+                            assetMetadata = assetMeta,
+                        )
                     },
-                    onUpdateAccount = { accId, newName, target, recordInHistory ->
-                        viewModel.updateAccountNameAndBalance(accId, newName, target, recordInHistory)
+                    onUpdateAccount = { accId, newName, newType, target, recordInHistory, assetMeta ->
+                        viewModel.updateAccountNameAndBalance(
+                            accountId = accId,
+                            newName = newName,
+                            targetBalanceMinor = target,
+                            recordInHistory = recordInHistory,
+                            newType = newType,
+                            assetMetadata = assetMeta,
+                        )
                     },
                     onCreateInstallment = { title, total, months, accId, curr ->
                         viewModel.createInstallment(title, total, months, accId, null, curr)
@@ -544,20 +593,6 @@ private fun MoneyManagerAppShell(
                 viewModel.createTransaction(req) { showQuickAddSheet = false }
             },
             onDismiss = { showQuickAddSheet = false },
-        )
-    }
-
-    if (showAiChatSheet) {
-        FinanceAiChatSheet(
-            state = state,
-            onAsk = viewModel::askAi,
-            onClearChat = viewModel::clearAiChat,
-            onUpdateGeminiConfig = viewModel::updateGeminiConfig,
-            onOpenAiSettings = {
-                showAiChatSheet = false
-                secondaryRoute = SecondaryRoute.AI_SETTINGS
-            },
-            onDismiss = { showAiChatSheet = false },
         )
     }
 

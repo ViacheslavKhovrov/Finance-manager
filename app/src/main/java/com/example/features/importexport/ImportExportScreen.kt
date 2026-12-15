@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -67,6 +68,7 @@ import com.moneymanager.core.domain.ImportSource
 import com.moneymanager.core.domain.TransactionType
 import com.moneymanager.core.importexport.CsvColumnMapping
 import com.moneymanager.core.importexport.CsvPreview
+import com.moneymanager.core.importexport.ImportExecutionService
 import com.moneymanager.core.importexport.MmBackupImportMode
 import com.moneymanager.core.importexport.MmBackupPreview
 import com.moneymanager.core.importexport.ParsedStatementTransaction
@@ -101,9 +103,10 @@ fun ImportExportScreen(
     val scope = rememberCoroutineScope()
 
     var formatOption by remember { mutableStateOf(StatementFormatOption.AUTO) }
-    var targetAccountId by remember(state.accounts) {
-        mutableStateOf(state.accounts.firstOrNull()?.account?.id.orEmpty())
+    var targetAccountId by remember {
+        mutableStateOf(ImportExecutionService.ANALYTICS_ARCHIVE_ACCOUNT_SENTINEL)
     }
+    var preserveAccountBalance by remember { mutableStateOf(true) }
     var selectedFileName by remember { mutableStateOf<String?>(null) }
     var parsedRows by remember { mutableStateOf<List<ParsedStatementTransaction>>(emptyList()) }
     var detectedSource by remember { mutableStateOf(ImportSource.GENERIC_CSV) }
@@ -118,7 +121,7 @@ fun ImportExportScreen(
     // .mmbackup preview state
     var mmBackupBytes by remember { mutableStateOf<ByteArray?>(null) }
     var mmBackupPreview by remember { mutableStateOf<MmBackupPreview?>(null) }
-    var mmBackupMode by remember { mutableStateOf(MmBackupImportMode.REPLACE) }
+    var mmBackupMode by remember { mutableStateOf(MmBackupImportMode.HISTORY_ONLY) }
     var isImportingMmBackup by remember { mutableStateOf(false) }
 
     // Encrypted JSON backup restore / export password dialogs
@@ -148,7 +151,7 @@ fun ImportExportScreen(
                     withContext(Dispatchers.Main) {
                         mmBackupBytes = bytes
                         mmBackupPreview = preview
-                        mmBackupMode = MmBackupImportMode.REPLACE
+                        mmBackupMode = MmBackupImportMode.HISTORY_ONLY
                     }
                 }.onFailure { err ->
                     viewModel.postStatusMessage(err.message ?: "Failed to read .mmbackup archive")
@@ -165,11 +168,11 @@ fun ImportExportScreen(
                     }
                 } else {
                     runCatching {
-                        val restored = viewModel.container.backupService.restoreJsonBytes(bytes)
+                        val added = viewModel.container.backupService.mergeJsonBytes(bytes)
                         viewModel.refreshAnalytics()
-                        viewModel.postStatusMessage("Restored $restored transactions from JSON backup")
+                        viewModel.postStatusMessage("Added $added historical records from JSON (existing accounts unchanged)")
                     }.onFailure { err ->
-                        viewModel.postStatusMessage(err.message ?: "Failed to restore JSON backup")
+                        viewModel.postStatusMessage(err.message ?: "Failed to import JSON backup")
                     }
                 }
                 return@launch
@@ -211,11 +214,8 @@ fun ImportExportScreen(
                 withContext(Dispatchers.Main) {
                     parsedRows = result.transactions
                     detectedSource = result.source
-                    result.detectedCardLastFour?.let { last4 ->
-                        state.accounts.firstOrNull { it.account.lastFourDigits == last4 }?.let { matched ->
-                            targetAccountId = matched.account.id
-                        }
-                    }
+                    // Keep targetAccountId on Analytics Archive by default so historical statements
+                    // never modify active accounts unless the user explicitly selects one.
                     if (result.transactions.isEmpty()) {
                         viewModel.postStatusMessage("No transactions recognized in PDF statement")
                     }
@@ -409,25 +409,37 @@ fun ImportExportScreen(
                                 text = stringResource(R.string.mmbackup_mode_label),
                                 style = MaterialTheme.typography.labelLarge,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm)) {
-                                FilterChip(
-                                    selected = mmBackupMode == MmBackupImportMode.REPLACE,
-                                    onClick = { mmBackupMode = MmBackupImportMode.REPLACE },
-                                    label = { Text(stringResource(R.string.mmbackup_mode_replace)) },
-                                    modifier = Modifier.testTag("mmbackup_mode_replace"),
-                                )
-                                FilterChip(
-                                    selected = mmBackupMode == MmBackupImportMode.MERGE,
-                                    onClick = { mmBackupMode = MmBackupImportMode.MERGE },
-                                    label = { Text(stringResource(R.string.mmbackup_mode_merge)) },
-                                    modifier = Modifier.testTag("mmbackup_mode_merge"),
-                                )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm)) {
+                                item {
+                                    FilterChip(
+                                        selected = mmBackupMode == MmBackupImportMode.HISTORY_ONLY,
+                                        onClick = { mmBackupMode = MmBackupImportMode.HISTORY_ONLY },
+                                        label = { Text(stringResource(R.string.mmbackup_mode_history)) },
+                                        modifier = Modifier.testTag("mmbackup_mode_history"),
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = mmBackupMode == MmBackupImportMode.MERGE,
+                                        onClick = { mmBackupMode = MmBackupImportMode.MERGE },
+                                        label = { Text(stringResource(R.string.mmbackup_mode_merge)) },
+                                        modifier = Modifier.testTag("mmbackup_mode_merge"),
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = mmBackupMode == MmBackupImportMode.REPLACE,
+                                        onClick = { mmBackupMode = MmBackupImportMode.REPLACE },
+                                        label = { Text(stringResource(R.string.mmbackup_mode_replace)) },
+                                        modifier = Modifier.testTag("mmbackup_mode_replace"),
+                                    )
+                                }
                             }
                             Text(
-                                text = if (mmBackupMode == MmBackupImportMode.REPLACE) {
-                                    stringResource(R.string.mmbackup_mode_replace_hint)
-                                } else {
-                                    stringResource(R.string.mmbackup_mode_merge_hint)
+                                text = when (mmBackupMode) {
+                                    MmBackupImportMode.HISTORY_ONLY -> stringResource(R.string.mmbackup_mode_history_hint)
+                                    MmBackupImportMode.MERGE -> stringResource(R.string.mmbackup_mode_merge_hint)
+                                    MmBackupImportMode.REPLACE -> stringResource(R.string.mmbackup_mode_replace_hint)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -547,11 +559,49 @@ fun ImportExportScreen(
                                 style = MaterialTheme.typography.labelLarge,
                             )
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm)) {
+                                item {
+                                    FilterChip(
+                                        selected = targetAccountId == ImportExecutionService.ANALYTICS_ARCHIVE_ACCOUNT_SENTINEL,
+                                        onClick = { targetAccountId = ImportExecutionService.ANALYTICS_ARCHIVE_ACCOUNT_SENTINEL },
+                                        label = { Text(stringResource(R.string.import_target_archive)) },
+                                        modifier = Modifier.testTag("import_account_archive"),
+                                    )
+                                }
                                 items(state.accounts, key = { it.account.id }) { acc ->
                                     FilterChip(
                                         selected = targetAccountId == acc.account.id,
                                         onClick = { targetAccountId = acc.account.id },
                                         label = { Text(acc.account.name) },
+                                    )
+                                }
+                            }
+                            if (targetAccountId == ImportExecutionService.ANALYTICS_ARCHIVE_ACCOUNT_SENTINEL) {
+                                Text(
+                                    text = stringResource(R.string.import_target_archive_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = AppTheme.SpacingSm)) {
+                                        Text(
+                                            text = stringResource(R.string.import_preserve_balance),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.import_preserve_balance_hint),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = preserveAccountBalance,
+                                        onCheckedChange = { preserveAccountBalance = it },
+                                        modifier = Modifier.testTag("import_preserve_balance_switch"),
                                     )
                                 }
                             }
@@ -580,6 +630,7 @@ fun ImportExportScreen(
                                             source = detectedSource,
                                             fileName = selectedFileName,
                                             rows = parsedRows,
+                                            preserveAccountBalance = preserveAccountBalance,
                                         ) { res ->
                                             parsedRows = emptyList()
                                             csvPreview = null
@@ -748,9 +799,9 @@ fun ImportExportScreen(
                         showDecryptDialog = false
                         scope.launch(Dispatchers.IO) {
                             runCatching {
-                                val restored = viewModel.container.backupService.restoreJsonBytes(bytes, pwd)
+                                val added = viewModel.container.backupService.mergeJsonBytes(bytes, pwd)
                                 viewModel.refreshAnalytics()
-                                viewModel.postStatusMessage("Restored $restored transactions")
+                                viewModel.postStatusMessage("Added $added historical records (existing accounts unchanged)")
                             }.onFailure { viewModel.postStatusMessage(it.message ?: "Wrong password or invalid backup") }
                         }
                     },

@@ -1,6 +1,7 @@
 package com.moneymanager.core.services
 
 import androidx.room.withTransaction
+import com.moneymanager.core.domain.AccountAssetMetadata
 import com.moneymanager.core.domain.AccountRecord
 import com.moneymanager.core.domain.AccountType
 import com.moneymanager.core.domain.AccountWithBalance
@@ -12,18 +13,63 @@ import com.moneymanager.core.domain.DateFormatting
 import com.moneymanager.core.domain.ImportSource
 import com.moneymanager.core.domain.TransactionStatus
 import com.moneymanager.core.domain.TransactionType
+import com.moneymanager.core.persistence.AppSettingEntity
 import com.moneymanager.core.persistence.MoneyManagerDatabase
 import com.moneymanager.core.persistence.TransactionEntity
 import com.moneymanager.core.persistence.toDomain
 import com.moneymanager.core.persistence.toEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.util.UUID
 
 class AccountService(
     private val db: MoneyManagerDatabase,
     private val fxConverter: FxConverter = FxConverter(db),
 ) {
+    private val metadataJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    fun observeAssetMetadataMap(): Flow<Map<String, AccountAssetMetadata>> {
+        return db.appSettingDao().observeValue(AppSettingKeys.ACCOUNT_ASSET_METADATA_JSON).map { raw ->
+            decodeAssetMetadataMap(raw)
+        }
+    }
+
+    suspend fun getAssetMetadataMap(): Map<String, AccountAssetMetadata> {
+        val raw = db.appSettingDao().getValue(AppSettingKeys.ACCOUNT_ASSET_METADATA_JSON)
+        return decodeAssetMetadataMap(raw)
+    }
+
+    suspend fun saveAssetMetadata(metadata: AccountAssetMetadata) {
+        val current = getAssetMetadataMap().toMutableMap()
+        val hasMeaningfulData = metadata.depositTermMonths != null ||
+            metadata.isNonWithdrawable ||
+            (metadata.hasLoan && metadata.loanRemainingMinor > 0L) ||
+            metadata.loanTermMonths != null
+        if (hasMeaningfulData) {
+            current[metadata.accountId] = metadata
+        } else {
+            current.remove(metadata.accountId)
+        }
+        val encoded = metadataJson.encodeToString(current)
+        db.appSettingDao().upsert(
+            AppSettingEntity(
+                key = AppSettingKeys.ACCOUNT_ASSET_METADATA_JSON,
+                value = encoded,
+                updatedAt = DateFormatting.nowUtcIso(),
+            )
+        )
+    }
+
+    private fun decodeAssetMetadataMap(raw: String?): Map<String, AccountAssetMetadata> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            metadataJson.decodeFromString<Map<String, AccountAssetMetadata>>(raw)
+        }.getOrDefault(emptyMap())
+    }
+
     fun observeActiveAccountsWithBalances(): Flow<List<AccountWithBalance>> {
         return combine(
             db.accountDao().observeActive(),
@@ -73,19 +119,14 @@ class AccountService(
         walletCardAlias: String? = null,
         includeInNetWorth: Boolean = true,
         creditCardDetails: CreditCardDetailsRecord? = null,
+        assetMetadata: AccountAssetMetadata? = null,
     ): AccountRecord {
         require(name.isNotBlank()) { "Account name cannot be blank" }
         val nowIso = DateFormatting.nowUtcIso()
         val id = UUID.randomUUID().toString()
         val existingCount = db.accountDao().getAll().size
-        val icon = when (type) {
-            AccountType.CASH -> "payments"
-            AccountType.DEBIT_CARD -> "credit_card"
-            AccountType.CREDIT_CARD -> "credit_score"
-            AccountType.SAVINGS -> "savings"
-            AccountType.INVESTMENT -> "trending_up"
-        }
-        val colorHex = if (type == AccountType.CASH) BankProvider.NONE.brandColorHex else bankProvider.brandColorHex
+        val icon = defaultIconForType(type)
+        val colorHex = defaultColorForType(type, bankProvider)
         val record = AccountRecord(
             id = id,
             name = name.trim(),
@@ -104,10 +145,14 @@ class AccountService(
             updatedAt = nowIso,
         )
         db.withTransaction {
+            db.currencyDao().upsertAll(listOf(CurrencyCode.recordFor(currencyCode).toEntity()))
             db.accountDao().insert(record.toEntity())
             if (type == AccountType.CREDIT_CARD && creditCardDetails != null) {
                 db.accountDao().upsertCreditCardDetails(creditCardDetails.copy(accountId = id).toEntity())
             }
+        }
+        if (assetMetadata != null) {
+            saveAssetMetadata(assetMetadata.copy(accountId = id))
         }
         return record
     }
@@ -125,13 +170,22 @@ class AccountService(
         }
     }
 
+    suspend fun updateAccountType(accountId: String, type: AccountType) {
+        db.accountDao().updateType(
+            accountId = accountId,
+            type = type.dbValue,
+            iconName = defaultIconForType(type),
+            updatedAt = DateFormatting.nowUtcIso(),
+        )
+    }
+
     suspend fun renameAccount(accountId: String, newName: String) {
         val trimmed = newName.trim()
         require(trimmed.isNotBlank()) { "Account name cannot be blank" }
         val existing = db.accountDao().getById(accountId)?.toDomain()
             ?: throw IllegalArgumentException("Account not found: $accountId")
         val inferredBank = inferBankProvider(trimmed, existing.type)
-        val colorHex = if (existing.type == AccountType.CASH) BankProvider.NONE.brandColorHex else inferredBank.brandColorHex
+        val colorHex = defaultColorForType(existing.type, inferredBank)
         val updated = existing.copy(
             name = trimmed,
             bankProvider = inferredBank,
@@ -201,8 +255,30 @@ class AccountService(
     }
 
     companion object {
+        fun defaultIconForType(type: AccountType): String = when (type) {
+            AccountType.CASH -> "payments"
+            AccountType.DEBIT_CARD -> "credit_card"
+            AccountType.CREDIT_CARD -> "credit_score"
+            AccountType.SAVINGS, AccountType.DEPOSIT -> "savings"
+            AccountType.INVESTMENT -> "trending_up"
+            AccountType.CRYPTO -> "currency_bitcoin"
+            AccountType.REAL_ESTATE -> "home"
+            AccountType.VEHICLE -> "directions_car"
+        }
+
+        fun defaultColorForType(type: AccountType, bankProvider: BankProvider): String = when (type) {
+            AccountType.CASH -> BankProvider.NONE.brandColorHex
+            AccountType.CRYPTO -> "#F7931A"
+            AccountType.REAL_ESTATE -> "#5E5CE6"
+            AccountType.VEHICLE -> "#FF9F0A"
+            AccountType.INVESTMENT -> "#32ADE6"
+            else -> bankProvider.brandColorHex
+        }
+
         fun inferBankProvider(name: String, type: AccountType): BankProvider {
-            if (type == AccountType.CASH) return BankProvider.NONE
+            if (type in setOf(AccountType.CASH, AccountType.CRYPTO, AccountType.REAL_ESTATE, AccountType.VEHICLE)) {
+                return BankProvider.NONE
+            }
             val lower = name.lowercase()
             return when {
                 lower.contains("kaspi") || lower.contains("каспи") -> BankProvider.KASPI

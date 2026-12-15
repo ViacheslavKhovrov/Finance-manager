@@ -8,11 +8,57 @@ enum class AccountType(val dbValue: String) {
     DEBIT_CARD("debit_card"),
     CREDIT_CARD("credit_card"),
     SAVINGS("savings"),
-    INVESTMENT("investment");
+    DEPOSIT("deposit"),
+    INVESTMENT("investment"),
+    CRYPTO("crypto"),
+    REAL_ESTATE("real_estate"),
+    VEHICLE("vehicle");
 
     companion object {
         fun fromDb(value: String): AccountType =
             entries.firstOrNull { it.dbValue == value } ?: DEBIT_CARD
+
+        val CRYPTO_CURRENCIES = setOf("BTC", "ETH", "USDT")
+    }
+}
+
+@Serializable
+data class AccountAssetMetadata(
+    val accountId: String,
+    val depositTermMonths: Int? = null,
+    val isNonWithdrawable: Boolean = false,
+    val hasLoan: Boolean = false,
+    val loanRemainingMinor: Long = 0L,
+    val loanTermMonths: Int? = null,
+)
+
+@Serializable
+enum class ReportTimeRange(val monthsCount: Int?) {
+    MONTH_1(1),
+    MONTH_3(3),
+    MONTH_6(6),
+    YEAR_1(12),
+    ALL_TIME(null),
+    CUSTOM(null),
+}
+
+@Serializable
+enum class ChartGranularity {
+    DAYS,
+    MONTHS,
+    YEARS;
+
+    companion object {
+        fun forDateRange(startDate: java.time.LocalDate, endDate: java.time.LocalDate): ChartGranularity {
+            val s = if (startDate.isAfter(endDate)) endDate else startDate
+            val e = if (startDate.isAfter(endDate)) startDate else endDate
+            val totalDays = java.time.temporal.ChronoUnit.DAYS.between(s, e) + 1L
+            return when {
+                totalDays <= 62L -> DAYS
+                totalDays <= 731L -> MONTHS
+                else -> YEARS
+            }
+        }
     }
 }
 
@@ -425,9 +471,13 @@ object AppSettingKeys {
     const val AI_CLOUD_MODEL = "ai_cloud_model"
     const val ONBOARDING_COMPLETED = "onboarding_completed"
     const val NOTIFICATION_CAPTURE_ENABLED = "notification_capture_enabled"
+    const val NOTIFICATION_ACCEPT_TEST_APPS = "notification_accept_test_apps"
     const val BUDGET_ALERTS_ENABLED = "budget_alerts_enabled"
     const val BILL_ALERTS_ENABLED = "bill_alerts_enabled"
     const val MASK_AMOUNTS = "mask_amounts"
     const val APP_LANGUAGE = "app_language"
     const val THEME_MODE = "theme_mode"
+    const val ACCOUNT_ASSET_METADATA_JSON = "account_asset_metadata_json"
+    const val AI_CHAT_SESSIONS_JSON = "ai_chat_sessions_json"
+    const val SAVED_AI_REPORTS_JSON = "saved_ai_reports_json"
 }

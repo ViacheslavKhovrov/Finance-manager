@@ -109,6 +109,8 @@
     <string name="quick_add_from_account">From</string>
     <string name="quick_add_to_account">To</string>
     <string name="quick_add_receive_amount">Receive Amount</string>
+    <string name="quick_add_yesterday">Yesterday</string>
+    <string name="quick_add_pick_date">Pick date</string>
     <string name="quick_add_scan_receipt">Scan Receipt</string>
     <string name="quick_add_ocr_currency_mismatch">Receipt currency (%1$s) differs from account currency (%2$s).</string>
     <string name="quick_add_ocr_success">Receipt scanned</string>
@@ -190,13 +192,19 @@
     <string name="mmbackup_preview_accounts_cats">%1$d active accounts (%2$d archived) • %3$d custom categories</string>
     <string name="mmbackup_preview_records">%1$d expenses • %2$d income • %3$d transfers • %4$d balance adjustments</string>
     <string name="mmbackup_mode_label">Import Mode</string>
-    <string name="mmbackup_mode_replace">Replace All Data</string>
+    <string name="mmbackup_mode_history">Analytics Only</string>
     <string name="mmbackup_mode_merge">Merge (Skip Duplicates)</string>
+    <string name="mmbackup_mode_replace">Replace All Data</string>
+    <string name="mmbackup_mode_history_hint">Keeps all current data, accounts, and balances untouched. Adds historical expenses and income for yearly category reports.</string>
+    <string name="mmbackup_mode_merge_hint">Keeps existing data and balances unchanged while adding new accounts and non-duplicate records.</string>
     <string name="mmbackup_mode_replace_hint">Clears existing accounts and transactions before importing this backup.</string>
-    <string name="mmbackup_mode_merge_hint">Keeps existing data and skips records that were already imported.</string>
     <string name="mmbackup_import_button">Import Backup</string>
     <string name="import_bank_detector">Statement Format</string>
     <string name="import_target_account">Target Account</string>
+    <string name="import_target_archive">Analytics Only (No Account)</string>
+    <string name="import_target_archive_hint">Stores transactions in a hidden archive so your current accounts and Net Worth stay untouched while yearly category reports work.</string>
+    <string name="import_preserve_balance">Keep current balance unchanged</string>
+    <string name="import_preserve_balance_hint">Adds historical rows for analytics without changing your current account balance.</string>
     <string name="import_preview_title">Import Preview</string>
     <string name="import_execute">Import Now</string>
     <string name="import_batches_title">Import History</string>
@@ -261,7 +269,19 @@
     <string name="settings_sync_rates">Update Rates Now</string>
     <string name="settings_automation">Automation &amp; Data</string>
     <string name="settings_notification_capture">Auto-Capture Bank Notifications</string>
-    <string name="settings_notification_capture_desc">Locally reads Kaspi, Freedom, Halyk &amp; Google Pay alerts.</string>
+    <string name="settings_notification_capture_desc">Locally reads Freedom Bank, Kaspi, Halyk &amp; Google Pay alerts.</string>
+    <string name="settings_notif_access_granted">Android Notification Access: Granted</string>
+    <string name="settings_notif_access_denied">Android Notification Access: Not granted</string>
+    <string name="settings_notif_service_connected">Listener service: Active and listening</string>
+    <string name="settings_notif_service_waiting">Listener service: Reconnecting…</string>
+    <string name="settings_notif_last_event">Last event: %1$s</string>
+    <string name="settings_notif_send_test">Test Freedom Push</string>
+    <string name="settings_notif_test_sent">Test Freedom Bank notification sent — check Activity!</string>
+    <string name="settings_notif_test_post_denied">Allow posting notifications to send a live test push.</string>
+    <string name="settings_notif_test_channel_name">Payment Capture Test</string>
+    <string name="settings_notif_test_channel_desc">Local test notifications to verify bank auto-capture</string>
+    <string name="settings_notif_accept_test_apps">Accept tests from other apps</string>
+    <string name="settings_notif_accept_test_apps_desc">Enable temporarily to capture simulated payment pushes from third-party test apps.</string>
     <string name="settings_merchant_rules">Merchant Rules</string>
     <string name="settings_import_export">Import &amp; Backup</string>
     <string name="settings_ai">AI Assistant &amp; Privacy</string>
@@ -286,6 +306,88 @@
     <string name="widget_quick_add">Quick Add</string>
     <string name="widget_ask_ai">Ask AI</string>
     <string name="widget_empty_hint">Open MoneyManager to sync</string>
+
+    <!-- Quick Add Pickers -->
+    <string name="quick_add_select_account">Select Account</string>
+    <string name="quick_add_select_category">Select Category</string>
+
+    <!-- AI Chat History & Voice -->
+    <string name="ai_chat_history">Chat History</string>
+    <string name="ai_chat_history_empty">No saved conversations yet. Start a chat and it will be saved automatically.</string>
+    <string name="ai_chat_messages_count">%1$d messages</string>
+    <string name="ai_new_chat">New Chat</string>
+    <string name="ai_voice_input">Voice input</string>
+    <string name="ai_voice_prompt">Speak your question…</string>
+    <string name="ai_voice_unavailable">Voice recognition is unavailable on this device.</string>
+
+    <!-- Reports Periods & Charts -->
+    <string name="insights_net_delta">Net (Delta)</string>
+    <string name="insights_account_history">Account Balance History</string>
+    <string name="report_range_1m">1M</string>
+    <string name="report_range_3m">3M</string>
+    <string name="report_range_6m">6M</string>
+    <string name="report_range_1y">1Y</string>
+    <string name="report_range_all">All</string>
+    <string name="report_range_custom">Custom</string>
+    <string name="report_custom_range_title">Select Date Range</string>
+    <string name="report_custom_start_date">Start date</string>
+    <string name="report_custom_end_date">End date</string>
+    <string name="report_custom_preset_7d">7 days</string>
+    <string name="report_custom_preset_30d">30 days</string>
+    <string name="report_custom_preset_this_year">This year</string>
+    <string name="report_custom_preset_last_year">Last year</string>
+    <string name="report_custom_apply">Apply</string>
+    <string name="report_xaxis_days">X-axis: Days</string>
+    <string name="report_xaxis_months">X-axis: Months</string>
+    <string name="report_xaxis_years">X-axis: Years</string>
+
+    <!-- Wealth Categories & Asset Metadata -->
+    <string name="accounts_net_worth_total">Net Worth</string>
+    <string name="accounts_liquid_capital">Liquid Capital</string>
+    <string name="accounts_liquid_capital_hint">Cards, cash &amp; withdrawable deposits</string>
+    <string name="accounts_asset_loans_total">Loans &amp; mortgages: %1$s</string>
+    <string name="accounts_section_deposits">Deposits</string>
+    <string name="accounts_section_investments">Investments</string>
+    <string name="accounts_section_crypto">Crypto</string>
+    <string name="accounts_section_real_estate">Real Estate</string>
+    <string name="accounts_section_vehicles">Vehicles</string>
+    <string name="accounts_section_empty_add">Add %1$s</string>
+    <string name="account_type_deposit">Deposit</string>
+    <string name="account_type_crypto">Crypto</string>
+    <string name="account_type_real_estate">Real Estate</string>
+    <string name="account_type_vehicle">Vehicle</string>
+    <string name="account_deposit_term_label">Deposit term (months)</string>
+    <string name="account_deposit_term_badge">Term: %1$d mo</string>
+    <string name="account_deposit_non_withdrawable">Non-withdrawable deposit</string>
+    <string name="account_deposit_non_withdrawable_hint">Excluded from Liquid Capital, counted in Net Worth</string>
+    <string name="account_deposit_locked_badge">No withdrawal</string>
+    <string name="account_deposit_liquid_badge">Withdrawable</string>
+    <string name="account_vehicle_has_loan">Has car loan</string>
+    <string name="account_vehicle_loan_amount">Car loan (%1$s)</string>
+    <string name="account_vehicle_loan_term">Term (mo)</string>
+    <string name="account_vehicle_loan_badge">Car loan: %1$s</string>
+    <string name="account_real_estate_has_mortgage">Has mortgage</string>
+    <string name="account_real_estate_mortgage_amount">Mortgage (%1$s)</string>
+    <string name="account_real_estate_mortgage_term">Term (mo)</string>
+    <string name="account_real_estate_mortgage_badge">Mortgage: %1$s</string>
+    <string name="account_loan_term_short">%1$d mo</string>
+    <string name="account_net_equity_label">Equity: %1$s</string>
+
+    <!-- AI Reports & AI Budgets -->
+    <string name="insights_ai_reports_title">Saved AI Reports</string>
+    <string name="insights_ai_create_report">AI Report</string>
+    <string name="insights_ai_create_budgets">AI Budgets</string>
+    <string name="insights_ai_generating">Creating…</string>
+    <string name="insights_ai_reports_empty_title">No saved AI reports yet</string>
+    <string name="insights_ai_reports_empty_subtitle">Generate a financial report here or ask the AI assistant to create and save one.</string>
+    <string name="insights_ai_report_highlights">Key highlights</string>
+    <string name="ai_chip_create_report">Create a financial report for this period and save it</string>
+    <string name="ai_chip_create_budgets">Create monthly budgets based on my spending</string>
+    <string name="ai_saved_report_badge">Report saved to Reports</string>
+    <string name="ai_saved_budgets_badge">Saved %1$d budgets in Reports</string>
+    <string name="ai_open_reports">Open Reports</string>
+    <string name="ai_open_budgets">Open Budgets</string>
+    <string name="ai_save_as_report">Save to Reports</string>
 
     <!-- Plurals -->
     <plurals name="inbox_pending_count">

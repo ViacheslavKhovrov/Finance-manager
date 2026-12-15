@@ -2,11 +2,13 @@ package com.example.features.settings
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,10 +19,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -28,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.Rule
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CurrencyExchange
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Fingerprint
@@ -35,6 +40,7 @@ import androidx.compose.material.icons.rounded.ImportExport
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -42,6 +48,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,21 +63,30 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.designsystem.AppTheme
 import com.example.designsystem.EmptyStateCard
 import com.example.designsystem.SectionHeader
 import com.example.features.MainUiState
+import com.example.notifications.NotificationCaptureMonitor
 import com.moneymanager.core.domain.AppSettingKeys
 import com.moneymanager.core.domain.CategoryRecord
 import com.moneymanager.core.domain.CurrencyCode
@@ -98,16 +114,85 @@ fun SettingsScreen(
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showResetConfirm by remember { mutableStateOf(false) }
+    var hasSystemNotificationAccess by remember {
+        mutableStateOf(NotificationCaptureMonitor.isSystemAccessGranted(context))
+    }
+    var openedNotificationSettings by remember { mutableStateOf(false) }
+    var pendingTestNotification by remember { mutableStateOf(false) }
+    var testSampleCounter by remember { mutableIntStateOf(0) }
+    var testSendFeedback by remember { mutableStateOf<String?>(null) }
+
+    val isListenerConnected by NotificationCaptureMonitor.isServiceConnected.collectAsStateWithLifecycle()
+    val lastCaptureEvent by NotificationCaptureMonitor.lastEvent.collectAsStateWithLifecycle()
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = NotificationCaptureMonitor.isSystemAccessGranted(context)
+                hasSystemNotificationAccess = granted
+                if (granted) {
+                    NotificationCaptureMonitor.requestRebindIfPermitted(context)
+                    if (openedNotificationSettings && !state.notificationCaptureEnabled) {
+                        onSetFlag(AppSettingKeys.NOTIFICATION_CAPTURE_ENABLED, true)
+                    }
+                }
+                openedNotificationSettings = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val testSentLabel = stringResource(R.string.settings_notif_test_sent)
+    val testDeniedLabel = stringResource(R.string.settings_notif_test_post_denied)
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { _ -> }
+    ) { granted ->
+        if (pendingTestNotification) {
+            pendingTestNotification = false
+            if (granted) {
+                val sent = NotificationCaptureMonitor.sendRealTestNotification(context, testSampleCounter++)
+                testSendFeedback = if (sent) testSentLabel else testDeniedLabel
+            } else {
+                testSendFeedback = testDeniedLabel
+            }
+        }
+    }
 
     fun ensureNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    fun triggerRealFreedomTestNotification() {
+        if (!hasSystemNotificationAccess) {
+            openedNotificationSettings = true
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+            return
+        }
+        if (!state.notificationCaptureEnabled) {
+            onSetFlag(AppSettingKeys.NOTIFICATION_CAPTURE_ENABLED, true)
+        }
+        NotificationCaptureMonitor.requestRebindIfPermitted(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val hasPostPermission = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasPostPermission) {
+                pendingTestNotification = true
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        val sent = NotificationCaptureMonitor.sendRealTestNotification(context, testSampleCounter++)
+        testSendFeedback = if (sent) testSentLabel else testDeniedLabel
     }
 
     Scaffold(
@@ -307,39 +392,167 @@ fun SettingsScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
                     Column(modifier = Modifier.padding(vertical = AppTheme.SpacingXs)) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = AppTheme.SpacingMd, vertical = AppTheme.SpacingSm),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm),
                         ) {
-                            Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(modifier = Modifier.width(AppTheme.SpacingMd))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.settings_notification_capture),
-                                    style = MaterialTheme.typography.titleSmall,
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(modifier = Modifier.width(AppTheme.SpacingMd))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.settings_notification_capture),
+                                        style = MaterialTheme.typography.titleSmall,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.settings_notification_capture_desc),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = state.notificationCaptureEnabled,
+                                    onCheckedChange = { enabled ->
+                                        onSetFlag(AppSettingKeys.NOTIFICATION_CAPTURE_ENABLED, enabled)
+                                        if (enabled && !hasSystemNotificationAccess) {
+                                            openedNotificationSettings = true
+                                            runCatching {
+                                                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("settings_notif_capture_switch"),
                                 )
-                                Text(
-                                    text = stringResource(R.string.settings_notification_capture_desc),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                TextButton(
+                            }
+
+                            // Live Android Notification Access & Listener Connection Status
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.testTag("settings_notif_access_status"),
+                                ) {
+                                    Icon(
+                                        imageVector = if (hasSystemNotificationAccess) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        tint = if (hasSystemNotificationAccess) AppTheme.incomeColor() else AppTheme.warningColor(),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = if (hasSystemNotificationAccess) {
+                                            stringResource(R.string.settings_notif_access_granted)
+                                        } else {
+                                            stringResource(R.string.settings_notif_access_denied)
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (hasSystemNotificationAccess) AppTheme.incomeColor() else AppTheme.warningColor(),
+                                    )
+                                }
+
+                                if (hasSystemNotificationAccess) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isListenerConnected) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                                            contentDescription = null,
+                                            tint = if (isListenerConnected) AppTheme.incomeColor() else AppTheme.warningColor(),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = if (isListenerConnected) {
+                                                stringResource(R.string.settings_notif_service_connected)
+                                            } else {
+                                                stringResource(R.string.settings_notif_service_waiting)
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+
+                                if (lastCaptureEvent != null) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.settings_notif_last_event,
+                                            lastCaptureEvent!!.summary,
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.testTag("settings_notif_last_event"),
+                                    )
+                                } else if (testSendFeedback != null) {
+                                    Text(
+                                        text = testSendFeedback!!,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingXs),
+                            ) {
+                                OutlinedButton(
                                     onClick = {
+                                        openedNotificationSettings = true
                                         runCatching {
                                             context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                                         }
                                     },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_open_notif_access_btn"),
                                 ) {
-                                    Text(stringResource(R.string.onboarding_enable_listener))
+                                    Text(text = stringResource(R.string.onboarding_enable_listener))
+                                }
+                                Button(
+                                    onClick = { triggerRealFreedomTestNotification() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_test_freedom_notif_btn"),
+                                ) {
+                                    Text(text = stringResource(R.string.settings_notif_send_test))
                                 }
                             }
-                            Switch(
-                                checked = state.notificationCaptureEnabled,
-                                onCheckedChange = { onSetFlag(AppSettingKeys.NOTIFICATION_CAPTURE_ENABLED, it) },
-                                modifier = Modifier.testTag("settings_notif_capture_switch"),
-                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = AppTheme.SpacingSm)) {
+                                    Text(
+                                        text = stringResource(R.string.settings_notif_accept_test_apps),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.settings_notif_accept_test_apps_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = state.notificationAcceptTestApps,
+                                    onCheckedChange = { onSetFlag(AppSettingKeys.NOTIFICATION_ACCEPT_TEST_APPS, it) },
+                                    modifier = Modifier.testTag("settings_notif_test_apps_switch"),
+                                )
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                         }
 
                         SettingsNavRow(

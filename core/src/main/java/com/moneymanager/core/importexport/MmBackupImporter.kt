@@ -36,8 +36,9 @@ import java.util.UUID
 import java.util.zip.ZipInputStream
 
 enum class MmBackupImportMode {
-    REPLACE,
+    HISTORY_ONLY,
     MERGE,
+    REPLACE,
 }
 
 data class MmBackupPreview(
@@ -131,7 +132,7 @@ class MmBackupImporter(
     suspend fun importBytes(
         bytes: ByteArray,
         fileName: String?,
-        mode: MmBackupImportMode = MmBackupImportMode.REPLACE,
+        mode: MmBackupImportMode = MmBackupImportMode.HISTORY_ONLY,
     ): MmBackupImportResult {
         val parsed = parseBackupBytes(bytes)
         val nowIso = DateFormatting.nowUtcIso()
@@ -157,14 +158,68 @@ class MmBackupImporter(
                 db.categoryDao().upsertAll(SeedData.systemCategories(nowIso))
             }
             if (parsed.customCategories.isNotEmpty()) {
-                db.categoryDao().upsertAll(parsed.customCategories)
+                val existingCatIds = db.categoryDao().getAll().map { it.id }.toHashSet()
+                val newCategories = if (mode == MmBackupImportMode.REPLACE) {
+                    parsed.customCategories
+                } else {
+                    parsed.customCategories.filter { it.id !in existingCatIds }
+                }
+                if (newCategories.isNotEmpty()) {
+                    db.categoryDao().upsertAll(newCategories)
+                }
             }
             if (parsed.exchangeRates.isNotEmpty()) {
                 db.exchangeRateDao().upsertAll(parsed.exchangeRates.map { it.toEntity() })
             }
-            parsed.accounts.forEach { db.accountDao().upsert(it) }
 
-            val existingHashes = if (mode == MmBackupImportMode.MERGE) {
+            val existingAccountsById = db.accountDao().getAll().associateBy { it.id }
+            val existingBalancesBefore = if (mode == MmBackupImportMode.MERGE) {
+                db.accountDao().getAllBalances().associate { it.accountId to it.currentBalanceMinor }
+            } else {
+                emptyMap()
+            }
+
+            val accountIdRemap = HashMap<String, String>()
+            var accountsAdded = 0
+            when (mode) {
+                MmBackupImportMode.REPLACE -> {
+                    parsed.accounts.forEach { acc ->
+                        db.accountDao().upsert(acc)
+                        accountIdRemap[acc.id] = acc.id
+                    }
+                    accountsAdded = parsed.accounts.size
+                }
+                MmBackupImportMode.MERGE -> {
+                    parsed.accounts.forEach { acc ->
+                        accountIdRemap[acc.id] = acc.id
+                        if (acc.id !in existingAccountsById) {
+                            db.accountDao().upsert(acc)
+                            accountsAdded++
+                        }
+                    }
+                }
+                MmBackupImportMode.HISTORY_ONLY -> {
+                    // Store imported historical transactions on hidden archived accounts so
+                    // current accounts, balances, and Net Worth remain 100% untouched.
+                    parsed.accounts.forEach { acc ->
+                        val histId = "mm_hist_${acc.id}"
+                        accountIdRemap[acc.id] = histId
+                        if (histId !in existingAccountsById) {
+                            db.accountDao().upsert(
+                                acc.copy(
+                                    id = histId,
+                                    includeInNetWorth = 0,
+                                    isArchived = 1,
+                                    openingBalanceMinor = 0L,
+                                ),
+                            )
+                        }
+                    }
+                    accountsAdded = 0
+                }
+            }
+
+            val existingHashes = if (mode != MmBackupImportMode.REPLACE) {
                 db.transactionDao().getAllImportHashes().toHashSet()
             } else {
                 emptySet()
@@ -176,11 +231,37 @@ class MmBackupImporter(
             var trImported = 0
 
             for (tx in parsed.transactions) {
+                if (mode == MmBackupImportMode.HISTORY_ONLY &&
+                    tx.type != TransactionType.EXPENSE.dbValue &&
+                    tx.type != TransactionType.INCOME.dbValue
+                ) {
+                    continue
+                }
+                val mappedHash = if (mode == MmBackupImportMode.HISTORY_ONLY && tx.importHash != null) {
+                    "hist:${tx.importHash}"
+                } else {
+                    tx.importHash
+                }
+                if (mappedHash != null && mappedHash in existingHashes) {
+                    skipped++
+                    continue
+                }
                 if (tx.importHash != null && tx.importHash in existingHashes) {
                     skipped++
                     continue
                 }
-                toInsert.add(tx.copy(importBatchId = batchId))
+                val remappedAccId = accountIdRemap[tx.accountId] ?: tx.accountId
+                val remappedCounterId = tx.counterAccountId?.let { accountIdRemap[it] ?: it }
+                val remappedId = if (mode == MmBackupImportMode.HISTORY_ONLY) "hist_${tx.id}" else tx.id
+                toInsert.add(
+                    tx.copy(
+                        id = remappedId,
+                        accountId = remappedAccId,
+                        counterAccountId = remappedCounterId,
+                        importHash = mappedHash,
+                        importBatchId = batchId,
+                    ),
+                )
                 if (tx.type == TransactionType.TRANSFER.dbValue) {
                     trImported++
                 } else {
@@ -203,7 +284,31 @@ class MmBackupImporter(
                 db.transactionDao().upsertAll(chunk)
             }
 
-            // Update settings so app base currency matches imported backup and onboarding is complete
+            // In MERGE mode, preserve the pre-existing balance of any account that already existed
+            // before this import so historical merged records do not distort current balances.
+            if (mode == MmBackupImportMode.MERGE && existingAccountsById.isNotEmpty() && toInsert.isNotEmpty()) {
+                val touchedExistingIds = toInsert.flatMap { listOfNotNull(it.accountId, it.counterAccountId) }
+                    .filter { it in existingAccountsById }
+                    .toSet()
+                if (touchedExistingIds.isNotEmpty()) {
+                    val balancesAfter = db.accountDao().getAllBalances().associate { it.accountId to it.currentBalanceMinor }
+                    for (accId in touchedExistingIds) {
+                        val accBefore = existingAccountsById[accId] ?: continue
+                        val balBefore = existingBalancesBefore[accId] ?: accBefore.openingBalanceMinor
+                        val balAfter = balancesAfter[accId] ?: accBefore.openingBalanceMinor
+                        val delta = Math.subtractExact(balBefore, balAfter)
+                        if (delta != 0L) {
+                            db.accountDao().updateOpeningBalance(
+                                accId,
+                                Math.addExact(accBefore.openingBalanceMinor, delta),
+                                nowIso,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Update settings so app base currency matches imported backup only on full REPLACE
             val settingsUpdates = mutableListOf(
                 AppSettingEntity(AppSettingKeys.ONBOARDING_COMPLETED, "true", nowIso),
             )
@@ -215,7 +320,7 @@ class MmBackupImporter(
             MmBackupImportResult(
                 batchId = batchId,
                 mode = mode,
-                accountsImported = parsed.accounts.size,
+                accountsImported = accountsAdded,
                 categoriesImported = parsed.customCategories.size,
                 transactionsImported = txImported,
                 transfersImported = trImported,
@@ -871,8 +976,11 @@ class MmBackupImporter(
 
     private fun mapAccountIcon(icon: String, type: AccountType): String = when (type) {
         AccountType.CASH -> "account_balance_wallet"
-        AccountType.SAVINGS -> "savings"
+        AccountType.SAVINGS, AccountType.DEPOSIT -> "savings"
         AccountType.INVESTMENT -> "trending_up"
+        AccountType.CRYPTO -> "currency_bitcoin"
+        AccountType.REAL_ESTATE -> "home"
+        AccountType.VEHICLE -> "directions_car"
         AccountType.CREDIT_CARD -> "credit_card"
         AccountType.DEBIT_CARD -> if (icon == "bank") "account_balance" else "credit_card"
     }

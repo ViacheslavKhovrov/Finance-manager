@@ -197,6 +197,100 @@ class BackupService(private val db: MoneyManagerDatabase) {
     }
 
     /**
+     * Non-destructive JSON import: never deletes existing data and never modifies existing active
+     * accounts or their balances. Imported expense/income transactions are attached to hidden
+     * archived accounts (`include_in_net_worth = 0`) so historical analytics work immediately
+     * without changing current accounts or Net Worth.
+     */
+    suspend fun mergeJsonBytes(bytes: ByteArray, password: String? = null): Int {
+        val text = bytes.toString(Charsets.UTF_8)
+        val plainText = if (text.contains("\"MM_ENC_V1\"")) {
+            require(!password.isNullOrEmpty()) { "Password is required to decrypt this backup" }
+            val envelope = json.decodeFromString<EncryptedBackupEnvelope>(text)
+            decryptAesGcm(envelope, password).toString(Charsets.UTF_8)
+        } else {
+            text
+        }
+
+        val backup = json.decodeFromString<MoneyManagerBackupV1>(plainText)
+        var addedCount = 0
+        db.withTransaction {
+            db.currencyDao().upsertAll(backup.currencies.map { it.toEntity() })
+            db.exchangeRateDao().upsertAll(backup.exchangeRates.map { it.toEntity() })
+
+            val existingCatIds = db.categoryDao().getAll().map { it.id }.toHashSet()
+            val newParents = backup.categories.filter { it.parentId == null && it.id !in existingCatIds }
+            val newChildren = backup.categories.filter { it.parentId != null && it.id !in existingCatIds }
+            if (newParents.isNotEmpty()) db.categoryDao().upsertAll(newParents.map { it.toEntity() })
+            if (newChildren.isNotEmpty()) db.categoryDao().upsertAll(newChildren.map { it.toEntity() })
+
+            val existingAccIds = db.accountDao().getAll().map { it.id }.toHashSet()
+            val accRemap = HashMap<String, String>()
+            for (acc in backup.accounts) {
+                val histId = "json_hist_${acc.id}"
+                accRemap[acc.id] = histId
+                if (histId !in existingAccIds) {
+                    db.accountDao().upsert(
+                        acc.toEntity().copy(
+                            id = histId,
+                            includeInNetWorth = 0,
+                            isArchived = 1,
+                            openingBalanceMinor = 0L,
+                        ),
+                    )
+                }
+            }
+
+            val existingHashes = db.transactionDao().getAllImportHashes().toHashSet()
+            val newTxs = mutableListOf<com.moneymanager.core.persistence.TransactionEntity>()
+            val txIdRemap = HashMap<String, String>()
+            for (tx in backup.transactions) {
+                if (tx.type != com.moneymanager.core.domain.TransactionType.EXPENSE &&
+                    tx.type != com.moneymanager.core.domain.TransactionType.INCOME
+                ) {
+                    continue
+                }
+                val hash = "json_merge:${tx.id}"
+                if (hash in existingHashes || (tx.importHash != null && tx.importHash in existingHashes)) {
+                    continue
+                }
+                val remappedAccId = accRemap[tx.accountId] ?: continue
+                val newTxId = "json_hist_${tx.id}"
+                txIdRemap[tx.id] = newTxId
+                newTxs.add(
+                    tx.toEntity().copy(
+                        id = newTxId,
+                        accountId = remappedAccId,
+                        counterAccountId = null,
+                        debtId = null,
+                        recurringRuleId = null,
+                        importBatchId = null,
+                        importHash = hash,
+                    ),
+                )
+            }
+
+            if (newTxs.isNotEmpty()) {
+                newTxs.chunked(500).forEach { chunk ->
+                    db.transactionDao().upsertAll(chunk)
+                }
+                val remappedSplits = backup.transactionSplits.mapNotNull { split ->
+                    val newTxId = txIdRemap[split.transactionId] ?: return@mapNotNull null
+                    split.toEntity().copy(
+                        id = "json_hist_${split.id}",
+                        transactionId = newTxId,
+                    )
+                }
+                if (remappedSplits.isNotEmpty()) {
+                    db.transactionDao().upsertSplits(remappedSplits)
+                }
+            }
+            addedCount = newTxs.size
+        }
+        return addedCount
+    }
+
+    /**
      * Exports transactions to universal CSV with UTF-8 BOM (`\uFEFF`) for Excel/Numbers.
      */
     suspend fun exportCsvWithBom(): ByteArray {

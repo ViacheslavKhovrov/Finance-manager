@@ -109,6 +109,8 @@
     <string name="quick_add_from_account">Со счёта</string>
     <string name="quick_add_to_account">На счёт</string>
     <string name="quick_add_receive_amount">Сумма зачисления</string>
+    <string name="quick_add_yesterday">Вчера</string>
+    <string name="quick_add_pick_date">Выбрать дату</string>
     <string name="quick_add_scan_receipt">Сканировать чек</string>
     <string name="quick_add_ocr_currency_mismatch">Валюта чека (%1$s) отличается от валюты счёта (%2$s).</string>
     <string name="quick_add_ocr_success">Чек распознан</string>
@@ -190,13 +192,19 @@
     <string name="mmbackup_preview_accounts_cats">%1$d активных счетов (%2$d в архиве) • %3$d категорий</string>
     <string name="mmbackup_preview_records">%1$d расходов • %2$d доходов • %3$d переводов • %4$d корректировок</string>
     <string name="mmbackup_mode_label">Режим импорта</string>
-    <string name="mmbackup_mode_replace">Заменить все данные</string>
+    <string name="mmbackup_mode_history">Только аналитика</string>
     <string name="mmbackup_mode_merge">Объединить (без дублей)</string>
+    <string name="mmbackup_mode_replace">Заменить все данные</string>
+    <string name="mmbackup_mode_history_hint">Не трогает текущие данные, счета и балансы. Добавляет историю расходов и доходов для отчётов по категориям за год.</string>
+    <string name="mmbackup_mode_merge_hint">Сохраняет текущие данные и балансы без изменений, добавляя только новые счета и уникальные операции.</string>
     <string name="mmbackup_mode_replace_hint">Удалит текущие счета и операции перед загрузкой резервной копии.</string>
-    <string name="mmbackup_mode_merge_hint">Сохранит текущие данные и пропустит уже импортированные записи.</string>
     <string name="mmbackup_import_button">Импортировать копию</string>
     <string name="import_bank_detector">Формат выписки</string>
     <string name="import_target_account">Целевой счёт</string>
+    <string name="import_target_archive">Только для аналитики (без счёта)</string>
+    <string name="import_target_archive_hint">Сохраняет операции в скрытый архив: текущие счета и чистый капитал не меняются, а расходы по категориям за год доступны в обзоре.</string>
+    <string name="import_preserve_balance">Не менять текущий баланс счёта</string>
+    <string name="import_preserve_balance_hint">Добавляет старые операции для аналитики, оставляя текущий остаток счёта неизменным.</string>
     <string name="import_preview_title">Предпросмотр импорта</string>
     <string name="import_execute">Импортировать</string>
     <string name="import_batches_title">История импорта</string>
@@ -261,7 +269,19 @@
     <string name="settings_sync_rates">Обновить курсы сейчас</string>
     <string name="settings_automation">Автоматизация и данные</string>
     <string name="settings_notification_capture">Автозахват уведомлений банков</string>
-    <string name="settings_notification_capture_desc">Локально читает пуши Kaspi, Freedom, Halyk и Google Pay.</string>
+    <string name="settings_notification_capture_desc">Локально читает пуши Freedom Bank, Kaspi, Halyk и Google Pay.</string>
+    <string name="settings_notif_access_granted">Доступ к уведомлениям Android: Разрешён</string>
+    <string name="settings_notif_access_denied">Доступ к уведомлениям Android: Не выдан</string>
+    <string name="settings_notif_service_connected">Служба чтения: Активна</string>
+    <string name="settings_notif_service_waiting">Служба чтения: Ожидает подключения…</string>
+    <string name="settings_notif_last_event">Последнее событие: %1$s</string>
+    <string name="settings_notif_send_test">Тест Freedom</string>
+    <string name="settings_notif_test_sent">Тестовое уведомление Freedom Bank отправлено — проверьте вкладку «Операции»!</string>
+    <string name="settings_notif_test_post_denied">Разрешите показ уведомлений, чтобы отправить тестовый пуш.</string>
+    <string name="settings_notif_test_channel_name">Тест захвата платежей</string>
+    <string name="settings_notif_test_channel_desc">Локальные тестовые уведомления для проверки автозахвата банков</string>
+    <string name="settings_notif_accept_test_apps">Принимать тесты из других приложений</string>
+    <string name="settings_notif_accept_test_apps_desc">Включите на время проверки, чтобы перехватывать тестовые пуши от сторонних приложений.</string>
     <string name="settings_merchant_rules">Правила мерчантов</string>
     <string name="settings_import_export">Импорт и резервные копии</string>
     <string name="settings_ai">AI-помощник и приватность</string>
@@ -286,6 +306,88 @@
     <string name="widget_quick_add">Добавить</string>
     <string name="widget_ask_ai">Спросить AI</string>
     <string name="widget_empty_hint">Откройте MoneyManager</string>
+
+    <!-- Quick Add Pickers -->
+    <string name="quick_add_select_account">Выберите счёт</string>
+    <string name="quick_add_select_category">Выберите категорию</string>
+
+    <!-- AI Chat History & Voice -->
+    <string name="ai_chat_history">История чатов</string>
+    <string name="ai_chat_history_empty">Сохранённых разговоров пока нет. Начните диалог — он сохранится автоматически.</string>
+    <string name="ai_chat_messages_count">%1$d сообщ.</string>
+    <string name="ai_new_chat">Новый чат</string>
+    <string name="ai_voice_input">Голосовой ввод</string>
+    <string name="ai_voice_prompt">Продиктуйте вопрос…</string>
+    <string name="ai_voice_unavailable">Голосовое распознавание недоступно на этом устройстве.</string>
+
+    <!-- Reports Periods & Charts -->
+    <string name="insights_net_delta">Сальдо</string>
+    <string name="insights_account_history">Динамика по счёту</string>
+    <string name="report_range_1m">1М</string>
+    <string name="report_range_3m">3М</string>
+    <string name="report_range_6m">6М</string>
+    <string name="report_range_1y">1Г</string>
+    <string name="report_range_all">Всё</string>
+    <string name="report_range_custom">Период</string>
+    <string name="report_custom_range_title">Выбор периода</string>
+    <string name="report_custom_start_date">Начало</string>
+    <string name="report_custom_end_date">Конец</string>
+    <string name="report_custom_preset_7d">7 дней</string>
+    <string name="report_custom_preset_30d">30 дней</string>
+    <string name="report_custom_preset_this_year">Этот год</string>
+    <string name="report_custom_preset_last_year">Прошлый год</string>
+    <string name="report_custom_apply">Применить</string>
+    <string name="report_xaxis_days">Ось X: дни</string>
+    <string name="report_xaxis_months">Ось X: месяцы</string>
+    <string name="report_xaxis_years">Ось X: годы</string>
+
+    <!-- Wealth Categories & Asset Metadata -->
+    <string name="accounts_net_worth_total">Net Worth</string>
+    <string name="accounts_liquid_capital">Чистый капитал</string>
+    <string name="accounts_liquid_capital_hint">Карты, наличные и депозиты со снятием</string>
+    <string name="accounts_asset_loans_total">Кредиты и ипотека: %1$s</string>
+    <string name="accounts_section_deposits">Депозиты</string>
+    <string name="accounts_section_investments">Инвестиции</string>
+    <string name="accounts_section_crypto">Криптовалюты</string>
+    <string name="accounts_section_real_estate">Недвижимость</string>
+    <string name="accounts_section_vehicles">Автомобили</string>
+    <string name="accounts_section_empty_add">Добавить: %1$s</string>
+    <string name="account_type_deposit">Депозит</string>
+    <string name="account_type_crypto">Криптовалюта</string>
+    <string name="account_type_real_estate">Недвижимость</string>
+    <string name="account_type_vehicle">Машина</string>
+    <string name="account_deposit_term_label">Срок депозита (мес.)</string>
+    <string name="account_deposit_term_badge">Срок: %1$d мес.</string>
+    <string name="account_deposit_non_withdrawable">Депозит без снятия</string>
+    <string name="account_deposit_non_withdrawable_hint">Не считается в чистом капитале, входит в Net Worth</string>
+    <string name="account_deposit_locked_badge">Без снятия</string>
+    <string name="account_deposit_liquid_badge">Со снятием</string>
+    <string name="account_vehicle_has_loan">Есть автокредит</string>
+    <string name="account_vehicle_loan_amount">Автокредит (%1$s)</string>
+    <string name="account_vehicle_loan_term">Срок (мес.)</string>
+    <string name="account_vehicle_loan_badge">Автокредит: %1$s</string>
+    <string name="account_real_estate_has_mortgage">Есть ипотека</string>
+    <string name="account_real_estate_mortgage_amount">Ипотека (%1$s)</string>
+    <string name="account_real_estate_mortgage_term">Срок (мес.)</string>
+    <string name="account_real_estate_mortgage_badge">Ипотека: %1$s</string>
+    <string name="account_loan_term_short">%1$d мес.</string>
+    <string name="account_net_equity_label">Чистая доля: %1$s</string>
+
+    <!-- AI-отчёты и AI-бюджеты -->
+    <string name="insights_ai_reports_title">Сохранённые AI-отчёты</string>
+    <string name="insights_ai_create_report">AI-отчёт</string>
+    <string name="insights_ai_create_budgets">AI-бюджеты</string>
+    <string name="insights_ai_generating">Создаю…</string>
+    <string name="insights_ai_reports_empty_title">Пока нет сохранённых AI-отчётов</string>
+    <string name="insights_ai_reports_empty_subtitle">Сформируйте финансовый отчёт здесь или попросите AI-ассистента сделать и сохранить отчёт.</string>
+    <string name="insights_ai_report_highlights">Главные выводы</string>
+    <string name="ai_chip_create_report">Сделай финансовый отчёт за этот период и сохрани</string>
+    <string name="ai_chip_create_budgets">Создай месячные бюджеты на основе моих расходов</string>
+    <string name="ai_saved_report_badge">Отчёт сохранён в «Отчёты»</string>
+    <string name="ai_saved_budgets_badge">Сохранено бюджетов: %1$d</string>
+    <string name="ai_open_reports">Открыть отчёты</string>
+    <string name="ai_open_budgets">Открыть бюджеты</string>
+    <string name="ai_save_as_report">В отчёты</string>
 
     <!-- Plurals (Russian one/few/many/other) -->
     <plurals name="inbox_pending_count">

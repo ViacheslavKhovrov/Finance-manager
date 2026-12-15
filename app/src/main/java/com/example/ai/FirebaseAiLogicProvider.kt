@@ -7,25 +7,37 @@ import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
+import com.moneymanager.core.ai.AiActionParser
+import com.moneymanager.core.ai.AiBudgetDraft
+import com.moneymanager.core.ai.AiChartBar
 import com.moneymanager.core.ai.AiInsightItem
 import com.moneymanager.core.ai.AiLanguage
+import com.moneymanager.core.ai.AiMiniChart
 import com.moneymanager.core.ai.AiResponse
 import com.moneymanager.core.ai.DeterministicFinanceAiProvider
 import com.moneymanager.core.ai.FinanceAiProvider
 import com.moneymanager.core.ai.GeminiModelOption
 import com.moneymanager.core.ai.GeminiThinkingEffort
 import com.moneymanager.core.ai.PrivacyScrubber
+import com.moneymanager.core.ai.SavedAiReport
+import com.moneymanager.core.domain.CategoryRecord
+import com.moneymanager.core.domain.DateFormatting
 import com.moneymanager.core.services.AnalyticsSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "FirebaseAiLogicProvider"
@@ -52,12 +64,37 @@ data class AiChatHistoryTurn(
     val text: String,
 )
 
+@Serializable
+private data class StructuredReportJson(
+    val title: String = "",
+    val periodLabel: String = "",
+    val summary: String = "",
+    val highlights: List<String> = emptyList(),
+    val bodyMarkdown: String = "",
+)
+
+@Serializable
+private data class StructuredBudgetsEnvelope(
+    val budgets: List<StructuredBudgetJson> = emptyList(),
+)
+
+@Serializable
+private data class StructuredBudgetJson(
+    val name: String = "",
+    val categoryId: String? = null,
+    val categoryName: String? = null,
+    val limitMajor: JsonPrimitive? = null,
+    val periodType: String = "monthly",
+    val rolloverEnabled: Boolean = false,
+    val rationale: String = "",
+)
+
 /**
  * Built-in Gemini provider powered by Firebase AI Logic + App Check (no user API key required).
  *
  * Supports user-selectable Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`)
- * with `ThinkingLevel` (`LOW`, `MEDIUM`, `HIGH`) and automatic split-timeout failover on transient
- * availability errors.
+ * with `ThinkingLevel` (`LOW`, `MEDIUM`, `HIGH`), structured report & budget generation, and
+ * automatic split-timeout failover on transient availability errors.
  *
  * Privacy guarantee: every outgoing prompt and conversation turn is passed through
  * [PrivacyScrubber] and only aggregate financial totals (never raw bank notes, card numbers,
@@ -70,7 +107,54 @@ class FirebaseAiLogicProvider(
     override val providerId: String = "builtin_gemini"
     override val displayName: String = "Gemini"
 
-    private val modelCache = ConcurrentHashMap<Pair<String, ThinkingLevel>, GenerativeModel>()
+    private val chatModelCache = ConcurrentHashMap<Pair<String, ThinkingLevel>, GenerativeModel>()
+    private val reportModelCache = ConcurrentHashMap<Pair<String, ThinkingLevel>, GenerativeModel>()
+    private val budgetModelCache = ConcurrentHashMap<Pair<String, ThinkingLevel>, GenerativeModel>()
+
+    private val lenientJson = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+    }
+
+    private val reportResponseSchema: Schema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "title" to Schema.string("Short clear title of the financial report"),
+                "periodLabel" to Schema.string("Period covered, e.g. 'Dec 2026' or '01.12.2026 – 31.12.2026'"),
+                "summary" to Schema.string("Concise 1-2 sentence executive summary with real numbers"),
+                "highlights" to Schema.array(
+                    Schema.string("One concise key takeaway or metric"),
+                    description = "3 to 5 key bullet highlights",
+                ),
+                "bodyMarkdown" to Schema.string(
+                    "Full structured financial report formatted in clean Markdown (headings, bullet lists, tables if helpful, actionable recommendations)",
+                ),
+            ),
+        )
+    }
+
+    private val budgetsResponseSchema: Schema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "budgets" to Schema.array(
+                    Schema.obj(
+                        properties = mapOf(
+                            "name" to Schema.string("Clear budget display name in the user's language"),
+                            "categoryId" to Schema.string("Exact expense category id from context, or empty string for an overall all-categories budget"),
+                            "categoryName" to Schema.string("Matching expense category name"),
+                            "limitMajor" to Schema.double("Positive budget limit in major units of the user's base currency"),
+                            "periodType" to Schema.string("Either 'monthly' or 'weekly'"),
+                            "rolloverEnabled" to Schema.boolean("Whether unused budget rolls over to next period"),
+                            "rationale" to Schema.string("Brief 1-sentence explanation grounded in actual spending"),
+                        ),
+                        optionalProperties = listOf("categoryId", "categoryName", "periodType", "rolloverEnabled", "rationale"),
+                    ),
+                    description = "3 to 6 practical budgets grounded in the user's verified spending",
+                ),
+            ),
+        )
+    }
 
     private val sharedSystemInstruction: Content by lazy {
         content {
@@ -79,16 +163,34 @@ class FirebaseAiLogicProvider(
                     "Answer in the same language as the user's question (Russian or English). " +
                     "Use ONLY the verified aggregate financial numbers provided in the message context; " +
                     "never invent transactions, balances, or percentages. " +
-                    "Keep replies practical, structured, and easy to read on a phone screen.",
+                    "Keep replies practical, structured, and easy to read on a phone screen.\n\n" +
+                    "SAVING REPORTS & CREATING BUDGETS:\n" +
+                    "When the user asks you to create/make/save a report OR create/set/suggest-and-save budget(s), " +
+                    "first write your complete, clear Markdown response for the user, and then append a machine-readable " +
+                    "action block at the very end using EXACT delimiters:\n" +
+                    "${AiActionParser.ACTION_BLOCK_START}\n" +
+                    "{\n" +
+                    "  \"saveReport\": { \"title\": \"...\", \"periodLabel\": \"...\", \"summary\": \"...\", \"highlights\": [\"...\"] },\n" +
+                    "  \"createBudgets\": [ { \"name\": \"...\", \"categoryId\": \"exact_id_or_empty\", \"categoryName\": \"...\", \"limitMajor\": 150000, \"periodType\": \"monthly\", \"rolloverEnabled\": false, \"rationale\": \"...\" } ]\n" +
+                    "}\n" +
+                    "${AiActionParser.ACTION_BLOCK_END}\n" +
+                    "Rules for the action block:\n" +
+                    "- Include \"saveReport\" ONLY when the user asks to create/generate/save a report or summary to Reports.\n" +
+                    "- Include \"createBudgets\" ONLY when the user asks to create, set, or add budget(s).\n" +
+                    "- Omit the entire action block for ordinary Q&A.\n" +
+                    "- For \"categoryId\", copy the exact id from 'Available Expense Categories for Budgets' (or \"\" for an overall budget).\n" +
+                    "- For \"limitMajor\", use a plain positive number in the base currency's major units (e.g. 120000 for 120 000 KZT).\n" +
+                    "- Never mention the delimiter tags in the visible reply.",
             )
         }
     }
 
-    private fun getOrCreateModel(modelName: String, level: ThinkingLevel): GenerativeModel =
-        modelCache.computeIfAbsent(modelName to level) { (name, thinkingLevelValue) ->
+    private fun getOrCreateChatModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        chatModelCache.computeIfAbsent(modelName to level) { (name, thinkingLevelValue) ->
             Firebase.ai.generativeModel(
                 modelName = name,
                 generationConfig = generationConfig {
+                    maxOutputTokens = 4096
                     thinkingConfig = thinkingConfig {
                         thinkingLevel = thinkingLevelValue
                     }
@@ -97,9 +199,61 @@ class FirebaseAiLogicProvider(
             )
         }
 
-    // Lazily initialized automatic failover model for transient timeouts, 429s, or 503 overload.
-    private val fallbackModel: GenerativeModel by lazy {
-        getOrCreateModel(FALLBACK_MODEL_NAME, ThinkingLevel.MINIMAL)
+    private fun getOrCreateReportModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        reportModelCache.computeIfAbsent(modelName to level) { (name, thinkingLevelValue) ->
+            Firebase.ai.generativeModel(
+                modelName = name,
+                generationConfig = generationConfig {
+                    responseMimeType = "application/json"
+                    responseSchema = reportResponseSchema
+                    maxOutputTokens = 4096
+                    thinkingConfig = thinkingConfig {
+                        thinkingLevel = thinkingLevelValue
+                    }
+                },
+                systemInstruction = content {
+                    text(
+                        "You are a senior personal finance analyst inside MoneyManager. " +
+                            "Generate a clear, insightful, structured financial report in strict JSON matching the schema. " +
+                            "Use ONLY the verified aggregate numbers provided in the prompt; never fabricate numbers.",
+                    )
+                },
+            )
+        }
+
+    private fun getOrCreateBudgetModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        budgetModelCache.computeIfAbsent(modelName to level) { (name, thinkingLevelValue) ->
+            Firebase.ai.generativeModel(
+                modelName = name,
+                generationConfig = generationConfig {
+                    responseMimeType = "application/json"
+                    responseSchema = budgetsResponseSchema
+                    maxOutputTokens = 4096
+                    thinkingConfig = thinkingConfig {
+                        thinkingLevel = thinkingLevelValue
+                    }
+                },
+                systemInstruction = content {
+                    text(
+                        "You are a practical personal finance coach inside MoneyManager. " +
+                            "Propose realistic monthly budgets in strict JSON matching the schema based ONLY on the user's " +
+                            "verified spending and available expense categories. Use exact categoryId values from the prompt, " +
+                            "rounded clean limits in major units, and never invent categories.",
+                    )
+                },
+            )
+        }
+
+    private val fallbackChatModel: GenerativeModel by lazy {
+        getOrCreateChatModel(FALLBACK_MODEL_NAME, ThinkingLevel.MINIMAL)
+    }
+
+    private val fallbackReportModel: GenerativeModel by lazy {
+        getOrCreateReportModel(FALLBACK_MODEL_NAME, ThinkingLevel.MINIMAL)
+    }
+
+    private val fallbackBudgetModel: GenerativeModel by lazy {
+        getOrCreateBudgetModel(FALLBACK_MODEL_NAME, ThinkingLevel.MINIMAL)
     }
 
     override suspend fun isAvailable(): Boolean = true
@@ -113,6 +267,7 @@ class FirebaseAiLogicProvider(
         history = emptyList(),
         language = language,
         snapshot = snapshot,
+        categories = emptyList(),
         modelOption = GeminiModelOption.HYDROGEN,
         thinkingEffort = GeminiThinkingEffort.LOW,
         onReset = {},
@@ -124,13 +279,14 @@ class FirebaseAiLogicProvider(
         history: List<AiChatHistoryTurn>,
         language: AiLanguage,
         snapshot: AnalyticsSnapshot,
+        categories: List<CategoryRecord> = emptyList(),
         modelOption: GeminiModelOption = GeminiModelOption.HYDROGEN,
         thinkingEffort: GeminiThinkingEffort = GeminiThinkingEffort.LOW,
         onReset: () -> Unit,
         onChunk: (String) -> Unit,
     ): AiResponse {
         val scrubbedQuestion = PrivacyScrubber.scrub(question.trim())
-        val aggregateContext = PrivacyScrubber.buildAggregateContext(snapshot)
+        val aggregateContext = PrivacyScrubber.buildAggregateContext(snapshot, categories)
         val langHint = if (language == AiLanguage.RU) "Russian" else "English"
 
         val prompt = buildString {
@@ -143,11 +299,12 @@ class FirebaseAiLogicProvider(
         }
 
         val chatHistory = buildSanitizedChatHistory(history)
-        val primary = getOrCreateModel(modelOption.modelId, thinkingEffort.toSdkThinkingLevel())
+        val primary = getOrCreateChatModel(modelOption.modelId, thinkingEffort.toSdkThinkingLevel())
 
         var usedFallback = false
-        val fullText = runWithFallback(
+        val fullRawText = runWithFallback(
             primary = primary,
+            fallback = fallbackChatModel,
             primaryName = modelOption.modelId,
             onFallback = { usedFallback = true },
         ) { model ->
@@ -158,19 +315,22 @@ class FirebaseAiLogicProvider(
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
                     accumulated.append(delta)
-                    onChunk(accumulated.toString())
+                    val safeVisible = AiActionParser.stripActionBlockForStreaming(accumulated.toString())
+                    if (safeVisible.isNotEmpty()) {
+                        onChunk(safeVisible)
+                    }
                 }
             }
             accumulated.toString().trim()
         }
 
-        if (fullText.isBlank()) {
+        if (fullRawText.isBlank()) {
             throw IllegalStateException("Gemini returned an empty response.")
         }
 
         val matchingChart = runCatching {
             deterministicProvider.answer(question, language, snapshot).chart
-        }.getOrNull()
+        }.getOrNull() ?: buildTopCategoriesChart(language, snapshot)
 
         val label = if (usedFallback) {
             "Gemini (Fallback)"
@@ -178,18 +338,171 @@ class FirebaseAiLogicProvider(
             "Gemini ${modelOption.shortName}"
         }
 
+        val periodFallback = "${DateFormatting.formatLocalDate(snapshot.currentPeriod.range.startDate)} – ${DateFormatting.formatLocalDate(snapshot.currentPeriod.range.endDate)}"
+        val parsed = AiActionParser.extractActions(
+            raw = fullRawText,
+            currencyCode = snapshot.baseCurrencyCode,
+            categories = categories,
+            providerLabel = label,
+            fallbackPeriodLabel = periodFallback,
+            fallbackChart = matchingChart,
+        )
+
+        val finalVisible = parsed.visibleText.ifBlank {
+            if (language == AiLanguage.RU) "Готово! Данные сохранены в разделе «Отчёты»."
+            else "Done! Saved to the Reports tab."
+        }
+
         return AiResponse(
-            text = fullText,
+            text = finalVisible,
             chart = matchingChart,
             providerLabel = label,
             isPrivateOnDevice = false,
+            savedReportDraft = parsed.reportDraft,
+            budgetDrafts = parsed.budgetDrafts,
         )
+    }
+
+    suspend fun generateStructuredReport(
+        customPrompt: String?,
+        language: AiLanguage,
+        snapshot: AnalyticsSnapshot,
+        categories: List<CategoryRecord>,
+        modelOption: GeminiModelOption = GeminiModelOption.HYDROGEN,
+        thinkingEffort: GeminiThinkingEffort = GeminiThinkingEffort.LOW,
+    ): SavedAiReport {
+        val aggregateContext = PrivacyScrubber.buildAggregateContext(snapshot, categories)
+        val langHint = if (language == AiLanguage.RU) "Russian" else "English"
+        val userFocus = customPrompt?.trim()?.takeIf { it.isNotBlank() }?.let { PrivacyScrubber.scrub(it) }
+
+        val prompt = buildString {
+            appendLine("Write the entire JSON content in $langHint.")
+            appendLine("Create a comprehensive personal finance report with:")
+            appendLine("1) Executive overview of cash flow, savings rate, and net worth")
+            appendLine("2) Category spending breakdown and anomalies")
+            appendLine("3) Budget progress & upcoming obligations")
+            appendLine("4) 3 concrete, practical next steps for the user")
+            if (userFocus != null) {
+                appendLine("Additional user request: $userFocus")
+            }
+            appendLine()
+            appendLine("Verified financial summary:")
+            append(aggregateContext)
+        }
+
+        val primary = getOrCreateReportModel(modelOption.modelId, thinkingEffort.toSdkThinkingLevel())
+        var usedFallback = false
+        val rawJson = runWithFallback(
+            primary = primary,
+            fallback = fallbackReportModel,
+            primaryName = modelOption.modelId,
+            onFallback = { usedFallback = true },
+        ) { model ->
+            val sb = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                chunk.text?.let { sb.append(it) }
+            }
+            sb.toString().trim()
+        }
+
+        val cleaned = AiActionParser.stripCodeFence(rawJson)
+        val decoded = lenientJson.decodeFromString<StructuredReportJson>(cleaned)
+        val body = decoded.bodyMarkdown.trim().ifBlank { decoded.summary.trim() }
+        if (body.isBlank()) {
+            throw IllegalStateException("Gemini returned an empty report.")
+        }
+
+        val periodFallback = "${DateFormatting.formatLocalDate(snapshot.currentPeriod.range.startDate)} – ${DateFormatting.formatLocalDate(snapshot.currentPeriod.range.endDate)}"
+        val defaultTitle = if (language == AiLanguage.RU) "Финансовый отчёт" else "Financial Report"
+        val label = if (usedFallback) "Gemini (Fallback)" else "Gemini ${modelOption.shortName}"
+
+        return SavedAiReport(
+            id = UUID.randomUUID().toString(),
+            title = decoded.title.trim().ifBlank { defaultTitle }.take(120),
+            periodLabel = decoded.periodLabel.trim().ifBlank { periodFallback }.take(60),
+            summary = decoded.summary.trim().ifBlank { AiActionParser.extractFirstSummarySentence(body) }.take(280),
+            bodyMarkdown = body,
+            highlights = decoded.highlights.map { it.trim() }.filter { it.isNotBlank() }.take(5),
+            chart = buildTopCategoriesChart(language, snapshot),
+            createdAtIso = DateFormatting.nowUtcIso(),
+            providerLabel = label,
+        )
+    }
+
+    suspend fun generateStructuredBudgets(
+        customPrompt: String?,
+        language: AiLanguage,
+        snapshot: AnalyticsSnapshot,
+        categories: List<CategoryRecord>,
+        modelOption: GeminiModelOption = GeminiModelOption.HYDROGEN,
+        thinkingEffort: GeminiThinkingEffort = GeminiThinkingEffort.LOW,
+    ): List<AiBudgetDraft> {
+        val aggregateContext = PrivacyScrubber.buildAggregateContext(snapshot, categories)
+        val langHint = if (language == AiLanguage.RU) "Russian" else "English"
+        val userFocus = customPrompt?.trim()?.takeIf { it.isNotBlank() }?.let { PrivacyScrubber.scrub(it) }
+
+        val prompt = buildString {
+            appendLine("Write budget names and rationales in $langHint.")
+            appendLine("Generate 3 to 5 realistic monthly budgets in ${snapshot.baseCurrencyCode} based on the user's spending and income.")
+            appendLine("Guidelines:")
+            appendLine("- Match each budget to an exact categoryId from 'Available Expense Categories for Budgets' (or empty string for one overall budget if spending data is sparse).")
+            appendLine("- Use clean rounded limits in major units of ${snapshot.baseCurrencyCode}.")
+            appendLine("- Prioritize top spending categories or categories with spending spikes; avoid duplicating existing budgets unless adjusting them makes sense.")
+            if (userFocus != null) {
+                appendLine("Additional user request: $userFocus")
+            }
+            appendLine()
+            appendLine("Verified financial summary:")
+            append(aggregateContext)
+        }
+
+        val primary = getOrCreateBudgetModel(modelOption.modelId, thinkingEffort.toSdkThinkingLevel())
+        val rawJson = runWithFallback(
+            primary = primary,
+            fallback = fallbackBudgetModel,
+            primaryName = modelOption.modelId,
+            onFallback = {},
+        ) { model ->
+            val sb = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                chunk.text?.let { sb.append(it) }
+            }
+            sb.toString().trim()
+        }
+
+        val cleaned = AiActionParser.stripCodeFence(rawJson)
+        val envelope = lenientJson.decodeFromString<StructuredBudgetsEnvelope>(cleaned)
+        return envelope.budgets.mapNotNull { item ->
+            AiActionParser.toBudgetDraft(
+                payload = AiActionParser.BudgetActionPayload(
+                    name = item.name,
+                    categoryId = item.categoryId,
+                    categoryName = item.categoryName,
+                    limitMajor = item.limitMajor,
+                    periodType = item.periodType,
+                    rolloverEnabled = item.rolloverEnabled,
+                    rationale = item.rationale,
+                ),
+                currencyCode = snapshot.baseCurrencyCode,
+                categories = categories,
+            )
+        }
     }
 
     override suspend fun generateInsights(
         language: AiLanguage,
         snapshot: AnalyticsSnapshot,
     ): List<AiInsightItem> = deterministicProvider.generateInsights(language, snapshot)
+
+    private fun buildTopCategoriesChart(language: AiLanguage, snapshot: AnalyticsSnapshot): AiMiniChart? {
+        val top = snapshot.currentPeriod.categoryBreakdown.take(5)
+        if (top.isEmpty()) return null
+        return AiMiniChart(
+            title = if (language == AiLanguage.RU) "Расходы по категориям" else "Spending by Category",
+            currencyCode = snapshot.baseCurrencyCode,
+            bars = top.map { AiChartBar(it.categoryName, it.amountMinor, it.sharePct, it.colorHex) },
+        )
+    }
 
     private fun buildSanitizedChatHistory(history: List<AiChatHistoryTurn>): List<Content> {
         val recent = history
@@ -229,6 +542,7 @@ class FirebaseAiLogicProvider(
 
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
+        fallback: GenerativeModel,
         primaryName: String,
         onFallback: () -> Unit,
         block: suspend (GenerativeModel) -> T,
@@ -247,7 +561,7 @@ class FirebaseAiLogicProvider(
             Log.w(TAG, "Primary model ($primaryName) hit transient error; falling back", e)
         }
         onFallback()
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
     private fun GeminiThinkingEffort.toSdkThinkingLevel(): ThinkingLevel = when (this) {
