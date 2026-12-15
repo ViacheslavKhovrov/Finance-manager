@@ -508,6 +508,12 @@ private fun MoneyManagerAppShell(
                     onSelectTransaction = { selectedTxForDetail = it },
                     onDuplicateTransaction = viewModel::duplicateTransaction,
                     onDeleteTransaction = viewModel::deleteTransaction,
+                    onCategorizeWithHydrogen = { viewModel.categorizeTransactionsWithHydrogen() },
+                    onCancelAiCategorization = viewModel::cancelAiCategorization,
+                    onRollbackImportBatch = viewModel::rollbackImportBatch,
+                    onCategorizeBatchWithHydrogen = { batchId ->
+                        viewModel.categorizeTransactionsWithHydrogen(batchId)
+                    },
                     contentPadding = innerPadding,
                 )
             }

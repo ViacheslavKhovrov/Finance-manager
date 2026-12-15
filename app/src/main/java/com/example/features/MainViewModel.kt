@@ -8,6 +8,8 @@ import com.example.ai.AiChatHistoryTurn
 import com.example.di.AppContainer
 import com.moneymanager.core.ai.AiActionParser
 import com.moneymanager.core.ai.AiBudgetDraft
+import com.moneymanager.core.ai.AiCategorizationGrouper
+import com.moneymanager.core.ai.AiCategorizationProgress
 import com.moneymanager.core.ai.AiEngineMode
 import com.moneymanager.core.ai.AiInsightItem
 import com.moneymanager.core.ai.AiLanguage
@@ -15,6 +17,7 @@ import com.moneymanager.core.ai.AiMiniChart
 import com.moneymanager.core.ai.CloudAiVendor
 import com.moneymanager.core.ai.GeminiModelOption
 import com.moneymanager.core.ai.GeminiThinkingEffort
+import com.moneymanager.core.ai.MerchantCategorizationGroup
 import com.moneymanager.core.ai.SavedAiReport
 import com.moneymanager.core.domain.AccountAssetMetadata
 import com.moneymanager.core.domain.AccountRecord
@@ -23,6 +26,7 @@ import com.moneymanager.core.domain.AccountWithBalance
 import com.moneymanager.core.domain.AppSettingKeys
 import com.moneymanager.core.domain.BankProvider
 import com.moneymanager.core.domain.BudgetPeriodType
+import com.moneymanager.core.domain.CategoryKind
 import com.moneymanager.core.domain.CategoryRecord
 import com.moneymanager.core.domain.CreditCardDetailsRecord
 import com.moneymanager.core.domain.CurrencyCode
@@ -59,6 +63,7 @@ import com.moneymanager.core.services.SplitInput
 import com.moneymanager.core.services.SubscriptionCostSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -155,6 +160,8 @@ data class MainUiState(
     val activeAiChatSessionId: String? = null,
     val chatMessages: List<ChatMessage> = emptyList(),
     val isAiThinking: Boolean = false,
+    val uncategorizedCount: Int = 0,
+    val aiCategorizationProgress: AiCategorizationProgress = AiCategorizationProgress(),
     val statusMessage: String? = null,
 )
 
@@ -173,6 +180,7 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private var chatHistoryLoaded = false
+    private var categorizationJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -280,6 +288,12 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
                 }
             }.collectLatest {
                 refreshAnalytics()
+            }
+        }
+
+        viewModelScope.launch {
+            container.database.transactionDao().observeUncategorizedCount().collectLatest { count ->
+                _uiState.update { cur -> cur.copy(uncategorizedCount = count) }
             }
         }
     }
@@ -960,7 +974,186 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             val deleted = container.importExecutionService.rollbackImportBatch(batchId)
             refreshAnalytics()
-            postStatusMessage("Rolled back $deleted imported transactions")
+            val msg = if (currentAiLanguage() == AiLanguage.RU) {
+                "Удалено $deleted импортированных операций"
+            } else {
+                "Deleted $deleted imported transactions"
+            }
+            postStatusMessage(msg)
+        }
+    }
+
+    fun cancelAiCategorization() {
+        categorizationJob?.cancel()
+        categorizationJob = null
+        _uiState.update { it.copy(aiCategorizationProgress = AiCategorizationProgress()) }
+    }
+
+    /**
+     * Categorizes all uncategorized transactions (or a specific [importBatchId]) using
+     * local [RuleEngine] first and then **Gemini 4 Hydrogen** (`gemini-4-hydrogen`) in
+     * merchant-deduplicated batches so an entire year of bank statements finishes rapidly.
+     */
+    fun categorizeTransactionsWithHydrogen(importBatchId: String? = null) {
+        if (_uiState.value.aiCategorizationProgress.isRunning) return
+
+        categorizationJob = viewModelScope.launch(Dispatchers.IO) {
+            val lang = currentAiLanguage()
+            try {
+                val txDao = container.database.transactionDao()
+                val uncategorized = txDao.getUncategorized(importBatchId)
+                if (uncategorized.isEmpty()) {
+                    postStatusMessage(
+                        if (lang == AiLanguage.RU) "Все операции уже распределены по категориям"
+                        else "All transactions are already categorized",
+                    )
+                    return@launch
+                }
+
+                val categories = _uiState.value.categories.ifEmpty {
+                    container.database.categoryDao().getAll().filter { it.isArchived == 0 }.map { it.toDomain() }
+                }
+                val categoriesById = categories.associateBy { it.id }
+                val allGroups = AiCategorizationGrouper.groupTransactions(uncategorized)
+                val totalTxCount = allGroups.sumOf { it.transactionIds.size }
+                if (totalTxCount == 0) return@launch
+
+                var processedTx = 0
+                var categorizedTx = 0
+
+                _uiState.update {
+                    it.copy(
+                        aiCategorizationProgress = AiCategorizationProgress(
+                            isRunning = true,
+                            processedTransactions = 0,
+                            totalTransactions = totalTxCount,
+                            categorizedTransactions = 0,
+                            processedChunks = 0,
+                            totalChunks = 1,
+                            scopeBatchId = importBatchId,
+                        ),
+                    )
+                }
+
+                // Pass 1: Fast offline RuleEngine pass (strictly matching Expense vs Income kind)
+                val unresolvedGroups = mutableListOf<MerchantCategorizationGroup>()
+                val nowIso = DateFormatting.nowUtcIso()
+                for (group in allGroups) {
+                    val expectedKind = if (group.transactionType == TransactionType.INCOME) {
+                        CategoryKind.INCOME
+                    } else {
+                        CategoryKind.EXPENSE
+                    }
+                    val ruleCatId = container.ruleEngine.classify(group.displayMerchant)
+                        .categoryId
+                        ?.takeIf { categoriesById[it]?.kind == expectedKind }
+                    if (ruleCatId != null) {
+                        group.transactionIds.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { idChunk ->
+                            txDao.bulkAssignCategory(idChunk, ruleCatId, nowIso)
+                        }
+                        processedTx += group.transactionIds.size
+                        categorizedTx += group.transactionIds.size
+                    } else {
+                        unresolvedGroups.add(group)
+                    }
+                }
+
+                // Pass 2: Gemini 4 Hydrogen structured merchant-batch categorization
+                val chunks = unresolvedGroups.chunked(AI_CATEGORIZATION_CHUNK_SIZE)
+                var failedChunks = 0
+
+                _uiState.update {
+                    it.copy(
+                        aiCategorizationProgress = AiCategorizationProgress(
+                            isRunning = true,
+                            processedTransactions = processedTx,
+                            totalTransactions = totalTxCount,
+                            categorizedTransactions = categorizedTx,
+                            processedChunks = 0,
+                            totalChunks = chunks.size.coerceAtLeast(1),
+                            scopeBatchId = importBatchId,
+                        ),
+                    )
+                }
+
+                for ((chunkIdx, chunk) in chunks.withIndex()) {
+                    val chunkTxCount = chunk.sumOf { it.transactionIds.size }
+                    val chunkMap = chunk.associateBy { it.groupKey }
+                    try {
+                        val assignments = container.firebaseAiLogic.categorizeMerchantBatch(
+                            groups = chunk,
+                            categories = categories,
+                            language = lang,
+                        )
+                        val chunkNow = DateFormatting.nowUtcIso()
+                        for ((groupKey, categoryId) in assignments) {
+                            val group = chunkMap[groupKey] ?: continue
+                            group.transactionIds.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { idChunk ->
+                                txDao.bulkAssignCategory(idChunk, categoryId, chunkNow)
+                            }
+                            categorizedTx += group.transactionIds.size
+                            // Auto-learn reusable rules for non-generic expense merchants
+                            if (group.transactionType == TransactionType.EXPENSE &&
+                                categoryId != com.moneymanager.core.persistence.SystemCategoryIds.OTHER_EXPENSE
+                            ) {
+                                runCatching {
+                                    container.ruleEngine.learnRule(
+                                        rawMerchant = group.displayMerchant,
+                                        categoryId = categoryId,
+                                    )
+                                }
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failedChunks++
+                        Log.w("MainViewModel", "Hydrogen categorization chunk ${chunkIdx + 1}/${chunks.size} failed", e)
+                    }
+                    processedTx += chunkTxCount
+                    _uiState.update {
+                        it.copy(
+                            aiCategorizationProgress = AiCategorizationProgress(
+                                isRunning = true,
+                                processedTransactions = processedTx,
+                                totalTransactions = totalTxCount,
+                                categorizedTransactions = categorizedTx,
+                                processedChunks = chunkIdx + 1,
+                                totalChunks = chunks.size.coerceAtLeast(1),
+                                scopeBatchId = importBatchId,
+                            ),
+                        )
+                    }
+                }
+
+                refreshAnalytics()
+                val summary = if (lang == AiLanguage.RU) {
+                    if (failedChunks > 0 && categorizedTx == 0) {
+                        "Не удалось связаться с Gemini Hydrogen. Проверьте интернет и попробуйте снова."
+                    } else {
+                        "Gemini Hydrogen: категоризировано $categorizedTx из $totalTxCount операций"
+                    }
+                } else {
+                    if (failedChunks > 0 && categorizedTx == 0) {
+                        "Could not reach Gemini Hydrogen. Check your connection and try again."
+                    } else {
+                        "Gemini Hydrogen categorized $categorizedTx of $totalTxCount transactions"
+                    }
+                }
+                postStatusMessage(summary)
+            } catch (e: CancellationException) {
+                refreshAnalytics()
+                val msg = if (lang == AiLanguage.RU) {
+                    "AI-категоризация остановлена (уже обработанные операции сохранены)"
+                } else {
+                    "AI categorization stopped (completed batches were saved)"
+                }
+                postStatusMessage(msg)
+                throw e
+            } finally {
+                categorizationJob = null
+                _uiState.update { it.copy(aiCategorizationProgress = AiCategorizationProgress()) }
+            }
         }
     }
 
@@ -1608,6 +1801,8 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
         private const val TAG = "MainViewModel"
         private const val MAX_SAVED_AI_SESSIONS = 40
         private const val MAX_SAVED_AI_REPORTS = 50
+        private const val AI_CATEGORIZATION_CHUNK_SIZE = 40
+        private const val SQLITE_BIND_CHUNK_SIZE = 500
 
         private val REPORT_INTENT_KEYWORDS = listOf(
             "сделай отчёт", "сделай отчет", "создай отчёт", "создай отчет",

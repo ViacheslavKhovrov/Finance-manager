@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.SaveAlt
@@ -64,6 +63,7 @@ import com.example.designsystem.MoneyText
 import com.example.designsystem.SectionHeader
 import com.example.features.MainUiState
 import com.example.features.MainViewModel
+import com.moneymanager.core.domain.ImportBatchRecord
 import com.moneymanager.core.domain.ImportSource
 import com.moneymanager.core.domain.TransactionType
 import com.moneymanager.core.importexport.CsvColumnMapping
@@ -107,6 +107,8 @@ fun ImportExportScreen(
         mutableStateOf(ImportExecutionService.ANALYTICS_ARCHIVE_ACCOUNT_SENTINEL)
     }
     var preserveAccountBalance by remember { mutableStateOf(true) }
+    var autoCategorizeWithAi by remember { mutableStateOf(true) }
+    var batchPendingDelete by remember { mutableStateOf<ImportBatchRecord?>(null) }
     var selectedFileName by remember { mutableStateOf<String?>(null) }
     var parsedRows by remember { mutableStateOf<List<ParsedStatementTransaction>>(emptyList()) }
     var detectedSource by remember { mutableStateOf(ImportSource.GENERIC_CSV) }
@@ -325,6 +327,18 @@ fun ImportExportScreen(
             contentPadding = PaddingValues(AppTheme.SpacingMd),
             verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingMd),
         ) {
+            // Live AI Categorization (Gemini Hydrogen) banner
+            if (state.aiCategorizationProgress.isRunning || state.uncategorizedCount > 0) {
+                item {
+                    AiCategorizationBannerCard(
+                        uncategorizedCount = state.uncategorizedCount,
+                        progress = state.aiCategorizationProgress,
+                        onStartCategorization = { viewModel.categorizeTransactionsWithHydrogen() },
+                        onStopCategorization = viewModel::cancelAiCategorization,
+                    )
+                }
+            }
+
             // Import section
             item {
                 SectionHeader(title = stringResource(R.string.import_bank_detector))
@@ -541,6 +555,8 @@ fun ImportExportScreen(
             // Parsed Preview & Execute
             if (parsedRows.isNotEmpty()) {
                 item {
+                    val incomeCount = remember(parsedRows) { parsedRows.count { it.type == TransactionType.INCOME } }
+                    val expenseCount = remember(parsedRows) { parsedRows.count { it.type == TransactionType.EXPENSE } }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.medium,
@@ -554,6 +570,21 @@ fun ImportExportScreen(
                                 text = "${stringResource(R.string.import_preview_title)} (${parsedRows.size})",
                                 style = MaterialTheme.typography.titleMedium,
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(AppTheme.SpacingMd),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.import_preview_income_count, incomeCount),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = AppTheme.incomeColor(),
+                                )
+                                Text(
+                                    text = stringResource(R.string.import_preview_expense_count, expenseCount),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             Text(
                                 text = stringResource(R.string.import_target_account),
                                 style = MaterialTheme.typography.labelLarge,
@@ -605,26 +636,54 @@ fun ImportExportScreen(
                                     )
                                 }
                             }
-                            parsedRows.take(5).forEach { row ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = AppTheme.SpacingSm)) {
+                                    Text(
+                                        text = stringResource(R.string.import_auto_categorize_title),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.import_auto_categorize_hint),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = autoCategorizeWithAi,
+                                    onCheckedChange = { autoCategorizeWithAi = it },
+                                    modifier = Modifier.testTag("import_auto_categorize_switch"),
+                                )
+                            }
+                            parsedRows.take(6).forEach { row ->
+                                val isIncome = row.type == TransactionType.INCOME
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
                                         text = "${row.occurredDate} • ${row.normalizedMerchant ?: row.rawMerchant}",
                                         style = MaterialTheme.typography.bodyMedium,
                                         modifier = Modifier.weight(1f),
+                                        maxLines = 1,
                                     )
                                     MoneyText(
-                                        amountMinor = if (row.type == TransactionType.EXPENSE) -row.amountMinor else row.amountMinor,
+                                        amountMinor = if (isIncome) row.amountMinor else -row.amountMinor,
                                         currencyCode = row.currencyCode,
                                         style = MaterialTheme.typography.titleSmall,
+                                        color = if (isIncome) AppTheme.incomeColor() else MaterialTheme.colorScheme.onSurface,
+                                        showPlusSign = isIncome,
                                     )
                                 }
                             }
                             Button(
                                 onClick = {
                                     if (targetAccountId.isNotBlank()) {
+                                        val runAiAfter = autoCategorizeWithAi
                                         viewModel.executeStatementImport(
                                             accountId = targetAccountId,
                                             source = detectedSource,
@@ -637,6 +696,9 @@ fun ImportExportScreen(
                                             viewModel.postStatusMessage(
                                                 "Imported ${res.importedCount}, reconciled ${res.reconciledCount}, skipped ${res.skippedDuplicateCount}",
                                             )
+                                            if (runAiAfter && res.importedCount > 0) {
+                                                viewModel.categorizeTransactionsWithHydrogen(res.batch.id)
+                                            }
                                         }
                                     }
                                 },
@@ -650,6 +712,21 @@ fun ImportExportScreen(
                             }
                         }
                     }
+                }
+            }
+
+            // Import History & 1-Tap Delete / AI Categorization (prominently placed above Export)
+            if (state.importBatches.isNotEmpty()) {
+                item {
+                    SectionHeader(title = stringResource(R.string.import_batches_title))
+                }
+                items(state.importBatches, key = { it.id }) { batch ->
+                    ImportBatchRowCard(
+                        batch = batch,
+                        isAiRunning = state.aiCategorizationProgress.isRunning,
+                        onCategorizeBatch = { viewModel.categorizeTransactionsWithHydrogen(batch.id) },
+                        onRequestDelete = { batchPendingDelete = batch },
+                    )
                 }
             }
 
@@ -691,48 +768,18 @@ fun ImportExportScreen(
                     }
                 }
             }
-
-            // Import History & 1-Tap Rollback
-            if (state.importBatches.isNotEmpty()) {
-                item {
-                    SectionHeader(title = stringResource(R.string.import_batches_title))
-                }
-                items(state.importBatches, key = { it.id }) { batch ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.medium,
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(AppTheme.SpacingMd),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = batch.fileName ?: batch.source.dbValue,
-                                    style = MaterialTheme.typography.titleSmall,
-                                )
-                                Text(
-                                    text = "+${batch.importedCount} / ~${batch.reconciledCount} / skip ${batch.skippedCount}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            TextButton(
-                                onClick = { viewModel.rollbackImportBatch(batch.id) },
-                                modifier = Modifier.testTag("rollback_batch_${batch.id}"),
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null)
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(stringResource(R.string.import_rollback))
-                            }
-                        }
-                    }
-                }
-            }
         }
+    }
+
+    batchPendingDelete?.let { batch ->
+        ConfirmDeleteImportBatchDialog(
+            batch = batch,
+            onConfirm = {
+                batchPendingDelete = null
+                viewModel.rollbackImportBatch(batch.id)
+            },
+            onDismiss = { batchPendingDelete = null },
+        )
     }
 
     if (showEncryptDialog && pendingExportEncryptedUri != null) {

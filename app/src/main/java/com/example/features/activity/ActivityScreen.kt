@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -64,10 +65,14 @@ import com.example.designsystem.CategoryIconBadge
 import com.example.designsystem.EmptyStateCard
 import com.example.designsystem.MoneyText
 import com.example.features.MainUiState
+import com.example.features.importexport.AiCategorizationBannerCard
+import com.example.features.importexport.ConfirmDeleteImportBatchDialog
+import com.example.features.importexport.ImportBatchRowCard
 import com.example.features.quickadd.SplitTransactionSheet
 import com.moneymanager.core.domain.CategoryKind
 import com.moneymanager.core.domain.CategoryRecord
 import com.moneymanager.core.domain.DateFormatting
+import com.moneymanager.core.domain.ImportBatchRecord
 import com.moneymanager.core.domain.TransactionRecord
 import com.moneymanager.core.domain.TransactionStatus
 import com.moneymanager.core.domain.TransactionType
@@ -83,11 +88,17 @@ fun ActivityScreen(
     onSelectTransaction: (TransactionRecord) -> Unit,
     onDuplicateTransaction: (String) -> Unit,
     onDeleteTransaction: (String) -> Unit,
+    onCategorizeWithHydrogen: () -> Unit = {},
+    onCancelAiCategorization: () -> Unit = {},
+    onRollbackImportBatch: (String) -> Unit = {},
+    onCategorizeBatchWithHydrogen: (String) -> Unit = {},
     contentPadding: PaddingValues,
 ) {
     var mode by remember { mutableIntStateOf(0) } // 0 = List, 1 = Calendar
     var currentMonth by remember { mutableStateOf(YearMonth.now()) }
     var selectedCalendarDate by remember { mutableStateOf<LocalDate?>(null) }
+    var showImportsSheet by remember { mutableStateOf(false) }
+    var batchPendingDelete by remember { mutableStateOf<ImportBatchRecord?>(null) }
 
     val categoriesById = remember(uiState.categories) { uiState.categories.associateBy { it.id } }
     val accountsById = remember(uiState.accounts) { uiState.accounts.associateBy { it.account.id } }
@@ -161,6 +172,36 @@ fun ActivityScreen(
             )
         }
 
+        if (uiState.aiCategorizationProgress.isRunning || uiState.uncategorizedCount > 0) {
+            item {
+                AiCategorizationBannerCard(
+                    uncategorizedCount = uiState.uncategorizedCount,
+                    progress = uiState.aiCategorizationProgress,
+                    onStartCategorization = onCategorizeWithHydrogen,
+                    onStopCategorization = onCancelAiCategorization,
+                )
+            }
+        }
+
+        if (uiState.importBatches.isNotEmpty()) {
+            item {
+                OutlinedButton(
+                    onClick = { showImportsSheet = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("activity_manage_imports_btn"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.activity_manage_imports, uiState.importBatches.size))
+                }
+            }
+        }
+
         if (mode == 1) {
             item {
                 CalendarMonthCard(
@@ -231,6 +272,58 @@ fun ActivityScreen(
                 }
             }
         }
+    }
+
+    if (showImportsSheet) {
+        ModalBottomSheet(onDismissRequest = { showImportsSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = AppTheme.SpacingMd, vertical = AppTheme.SpacingSm),
+                verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm),
+            ) {
+                Text(
+                    text = stringResource(R.string.activity_imports_sheet_title),
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                Text(
+                    text = stringResource(R.string.activity_imports_sheet_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm),
+                    contentPadding = PaddingValues(vertical = AppTheme.SpacingSm),
+                ) {
+                    items(uiState.importBatches, key = { it.id }) { batch ->
+                        ImportBatchRowCard(
+                            batch = batch,
+                            isAiRunning = uiState.aiCategorizationProgress.isRunning,
+                            onCategorizeBatch = {
+                                showImportsSheet = false
+                                onCategorizeBatchWithHydrogen(batch.id)
+                            },
+                            onRequestDelete = { batchPendingDelete = batch },
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(AppTheme.SpacingMd))
+            }
+        }
+    }
+
+    batchPendingDelete?.let { batch ->
+        ConfirmDeleteImportBatchDialog(
+            batch = batch,
+            onConfirm = {
+                batchPendingDelete = null
+                onRollbackImportBatch(batch.id)
+                if (uiState.importBatches.size <= 1) {
+                    showImportsSheet = false
+                }
+            },
+            onDismiss = { batchPendingDelete = null },
+        )
     }
 }
 

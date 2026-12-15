@@ -389,6 +389,24 @@
     <string name="ai_open_budgets">Open Budgets</string>
     <string name="ai_save_as_report">Save to Reports</string>
 
+    <!-- AI Categorization (Hydrogen) & Import Rollback -->
+    <string name="ai_cat_banner_title">Uncategorized: %1$d</string>
+    <string name="ai_cat_banner_subtitle">Categorize all automatically with Gemini Hydrogen</string>
+    <string name="ai_cat_action_button">AI Categorize</string>
+    <string name="ai_cat_running_title">Gemini Hydrogen is categorizing…</string>
+    <string name="ai_cat_running_progress">%1$d / %2$d processed (%3$d categorized)</string>
+    <string name="ai_cat_stop_button">Stop</string>
+    <string name="import_auto_categorize_title">Auto-categorize with Gemini Hydrogen</string>
+    <string name="import_auto_categorize_hint">Automatically assigns categories to imported rows right after import</string>
+    <string name="import_preview_income_count">Income: %1$d</string>
+    <string name="import_preview_expense_count">Expenses: %1$d</string>
+    <string name="import_delete_batch">Delete</string>
+    <string name="import_delete_confirm_title">Delete imported data?</string>
+    <string name="import_delete_confirm_body">This will permanently delete all %1$d transactions from \"%2$s\" and restore account balances.</string>
+    <string name="activity_manage_imports">Imports (%1$d)</string>
+    <string name="activity_imports_sheet_title">Imported Statements</string>
+    <string name="activity_imports_sheet_subtitle">Delete an entire imported file in one tap or run AI categorization on it.</string>
+
     <!-- Plurals -->
     <plurals name="inbox_pending_count">
         <item quantity="one">%1$d transaction waiting in Inbox</item>

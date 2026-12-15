@@ -24,6 +24,14 @@ object SystemCategoryIds {
     const val CASHBACK = "cat_cashback"
     const val INVESTMENTS = "cat_investments"
     const val OTHER_INCOME = "cat_other_income"
+
+    val INCOME_IDS: Set<String> = setOf(
+        SALARY,
+        FREELANCE,
+        CASHBACK,
+        INVESTMENTS,
+        OTHER_INCOME,
+    )
 }
 
 object SeedData {

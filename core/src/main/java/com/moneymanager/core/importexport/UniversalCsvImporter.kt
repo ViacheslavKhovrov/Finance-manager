@@ -87,6 +87,13 @@ class UniversalCsvImporter(
         val allRows = parseCsvRows(text, delimiter)
         val dataRows = if (mapping.hasHeaderRow) allRows.drop(1) else allRows
 
+        // Pre-scan to see if this CSV uses negative amounts for expenses
+        val hasNegativeAmountsInFile = dataRows.any { row ->
+            if (row.size <= mapping.amountColumn) return@any false
+            val norm = normalizeAmountCell(row[mapping.amountColumn])
+            norm.startsWith("-")
+        }
+
         val transactions = mutableListOf<ParsedStatementTransaction>()
         var skipped = 0
 
@@ -99,13 +106,13 @@ class UniversalCsvImporter(
                 skipped++
                 continue
             }
-            val rawAmount = row[mapping.amountColumn].trim()
+            val rawAmount = normalizeAmountCell(row[mapping.amountColumn])
             val currency = mapping.currencyColumn
                 ?.let { col -> row.getOrNull(col)?.trim()?.uppercase()?.ifBlank { null } }
                 ?: mapping.defaultCurrency
             val exponent = CurrencyCode.exponentFor(currency)
             val signedMinor = MoneyFormatting.parseMajorToMinor(
-                rawAmount.replace("−", "-").replace("+", ""),
+                rawAmount.replace("+", ""),
                 exponent,
             )
             if (signedMinor == null || signedMinor == 0L) {
@@ -113,18 +120,64 @@ class UniversalCsvImporter(
                 continue
             }
 
+            val rawMerchant = row[mapping.merchantColumn].trim()
             val explicitType = mapping.typeColumn?.let { col -> row.getOrNull(col)?.trim()?.lowercase() }
+            val merchantLower = rawMerchant.lowercase()
             val type = when {
-                explicitType != null && (explicitType.contains("income") || explicitType.contains("доход") || explicitType.contains("credit")) -> TransactionType.INCOME
-                explicitType != null && (explicitType.contains("expense") || explicitType.contains("расход") || explicitType.contains("debit")) -> TransactionType.EXPENSE
                 rawAmount.startsWith("+") -> TransactionType.INCOME
                 signedMinor < 0L -> TransactionType.EXPENSE
+                explicitType != null && (
+                    explicitType.contains("income") ||
+                        explicitType.contains("доход") ||
+                        explicitType.contains("credit") ||
+                        explicitType.contains("приход") ||
+                        explicitType.contains("пополн") ||
+                        explicitType.contains("зачисл") ||
+                        explicitType.contains("поступл") ||
+                        explicitType.contains("возврат") ||
+                        explicitType.contains("кэшбэк") ||
+                        explicitType.contains("бонус") ||
+                        explicitType.contains("refund") ||
+                        explicitType.contains("replenishment")
+                    ) -> TransactionType.INCOME
+                explicitType != null && (
+                    explicitType.contains("expense") ||
+                        explicitType.contains("расход") ||
+                        explicitType.contains("debit") ||
+                        explicitType.contains("покупк") ||
+                        explicitType.contains("снят") ||
+                        explicitType.contains("комисс") ||
+                        explicitType.contains("оплат") ||
+                        explicitType.contains("платеж") ||
+                        explicitType.contains("платёж") ||
+                        explicitType.contains("списан") ||
+                        explicitType.contains("purchase") ||
+                        explicitType.contains("withdrawal")
+                    ) -> TransactionType.EXPENSE
+                explicitType != null && (explicitType.contains("перевод") || explicitType.contains("transfer")) -> {
+                    when {
+                        merchantLower.contains("от ") ||
+                            merchantLower.contains("поступлен") ||
+                            merchantLower.contains("пополн") ||
+                            merchantLower.contains("с депозит") ||
+                            merchantLower.contains("с kaspi депозит") ||
+                            merchantLower.contains("входящ") ||
+                            merchantLower.contains("from ") -> TransactionType.INCOME
+                        hasNegativeAmountsInFile -> TransactionType.INCOME
+                        else -> TransactionType.EXPENSE
+                    }
+                }
+                hasNegativeAmountsInFile -> TransactionType.INCOME
                 else -> TransactionType.EXPENSE
             }
             val absAmount = kotlin.math.abs(signedMinor)
-            val rawMerchant = row[mapping.merchantColumn].trim()
             val note = mapping.noteColumn?.let { col -> row.getOrNull(col)?.trim()?.ifBlank { null } }
             val classification = ruleEngine.classify(rawMerchant)
+            val suggestedCategoryId = if (type == TransactionType.INCOME) {
+                classification.categoryId?.takeIf { it in com.moneymanager.core.persistence.SystemCategoryIds.INCOME_IDS }
+            } else {
+                classification.categoryId?.takeIf { it !in com.moneymanager.core.persistence.SystemCategoryIds.INCOME_IDS }
+            }
 
             transactions.add(
                 ParsedStatementTransaction(
@@ -135,7 +188,7 @@ class UniversalCsvImporter(
                     currencyCode = currency,
                     rawMerchant = rawMerchant,
                     normalizedMerchant = classification.normalizedMerchant ?: rawMerchant,
-                    suggestedCategoryId = classification.categoryId,
+                    suggestedCategoryId = suggestedCategoryId,
                     note = note,
                     source = ImportSource.GENERIC_CSV,
                 )
@@ -221,6 +274,19 @@ class UniversalCsvImporter(
             hasHeaderRow = true,
             defaultCurrency = defaultCurrency,
         )
+    }
+
+    private fun normalizeAmountCell(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (ch in raw.trim()) {
+            when (ch) {
+                '\u00A0', '\u202F', '\u2009', '\u2007', '\u2002', '\u2003', '\t' -> sb.append(' ')
+                '\u2212', '\u2013', '\u2014', '\u2010', '\u2011', '\uFE63', '\uFF0D' -> sb.append('-')
+                '\uFF0B', '\uFE62' -> sb.append('+')
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString().trim()
     }
 
     private fun parseFlexibleDate(raw: String): LocalDate? {

@@ -15,6 +15,7 @@ import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import com.moneymanager.core.ai.AiActionParser
 import com.moneymanager.core.ai.AiBudgetDraft
+import com.moneymanager.core.ai.AiCategorizationGrouper
 import com.moneymanager.core.ai.AiChartBar
 import com.moneymanager.core.ai.AiInsightItem
 import com.moneymanager.core.ai.AiLanguage
@@ -24,10 +25,14 @@ import com.moneymanager.core.ai.DeterministicFinanceAiProvider
 import com.moneymanager.core.ai.FinanceAiProvider
 import com.moneymanager.core.ai.GeminiModelOption
 import com.moneymanager.core.ai.GeminiThinkingEffort
+import com.moneymanager.core.ai.MerchantCategorizationGroup
 import com.moneymanager.core.ai.PrivacyScrubber
 import com.moneymanager.core.ai.SavedAiReport
+import com.moneymanager.core.domain.CategoryKind
 import com.moneymanager.core.domain.CategoryRecord
 import com.moneymanager.core.domain.DateFormatting
+import com.moneymanager.core.domain.MoneyFormatting
+import com.moneymanager.core.domain.TransactionType
 import com.moneymanager.core.services.AnalyticsSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -87,6 +92,17 @@ private data class StructuredBudgetJson(
     val periodType: String = "monthly",
     val rolloverEnabled: Boolean = false,
     val rationale: String = "",
+)
+
+@Serializable
+private data class StructuredCategorizationEnvelope(
+    val assignments: List<StructuredCategoryAssignmentJson> = emptyList(),
+)
+
+@Serializable
+private data class StructuredCategoryAssignmentJson(
+    val id: String = "",
+    val categoryId: String = "",
 )
 
 /**
@@ -151,6 +167,22 @@ class FirebaseAiLogicProvider(
                         optionalProperties = listOf("categoryId", "categoryName", "periodType", "rolloverEnabled", "rationale"),
                     ),
                     description = "3 to 6 practical budgets grounded in the user's verified spending",
+                ),
+            ),
+        )
+    }
+
+    private val categorizationResponseSchema: Schema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "assignments" to Schema.array(
+                    Schema.obj(
+                        properties = mapOf(
+                            "id" to Schema.string("Exact group id from the input list, e.g. g0"),
+                            "categoryId" to Schema.string("Exact categoryId from the allowed list matching the transaction type (expense or income)"),
+                        ),
+                    ),
+                    description = "Category assignment for every merchant group in the input batch",
                 ),
             ),
         )
@@ -243,6 +275,44 @@ class FirebaseAiLogicProvider(
                 },
             )
         }
+
+    private fun createCategorizationModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = categorizationResponseSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            },
+            systemInstruction = content {
+                text(
+                    "You are an ultra-fast, high-accuracy transaction categorization engine for MoneyManager, " +
+                        "with deep knowledge of Kazakhstan, CIS, and global merchants (Kaspi, Magnum, Small, Anvar, " +
+                        "Arbuz, Glovo, Wolt, Yandex Go/Eda, InDrive, Technodom, Sulpak, Mechta, Wildberries, Ozon, " +
+                        "Europharma, Biosfera, Invivo, Helios, Sinooil, Qazaq Oil, KazMunayGas, Beeline, Kcell, Activ, " +
+                        "Tele2, Kazakhtelecom, Alseco, IVC, Air Astana, FlyArystan, SCAT, Kino.kz, Freedom Ticketon, etc.).\n" +
+                        "STRICT RULES:\n" +
+                        "1. Assign EVERY input item an exact categoryId from the matching allowed list.\n" +
+                        "2. Items with type=expense MUST ONLY receive an EXPENSE categoryId.\n" +
+                        "3. Items with type=income MUST ONLY receive an INCOME categoryId.\n" +
+                        "4. For personal peer-to-peer transfers (people's names like 'Асан Б.', 'Перевод клиенту'), " +
+                        "use 'cat_other_expense' for outgoing expenses or 'cat_other_income' for incoming transfers unless " +
+                        "salary, freelance, cashback, or investment interest is clearly indicated.\n" +
+                        "5. Return ONLY valid JSON matching the schema with every input id included.",
+                )
+            },
+        )
+
+    private val categorizationHydrogenModel: GenerativeModel by lazy {
+        createCategorizationModel(GeminiModelOption.HYDROGEN.modelId, ThinkingLevel.LOW)
+    }
+
+    private val fallbackCategorizationModel: GenerativeModel by lazy {
+        createCategorizationModel(FALLBACK_MODEL_NAME, ThinkingLevel.MINIMAL)
+    }
 
     private val fallbackChatModel: GenerativeModel by lazy {
         getOrCreateChatModel(FALLBACK_MODEL_NAME, ThinkingLevel.MINIMAL)
@@ -487,6 +557,82 @@ class FirebaseAiLogicProvider(
                 categories = categories,
             )
         }
+    }
+
+    /**
+     * Categorizes a chunk of deduplicated merchant groups using **Gemini 4 Hydrogen** (`gemini-4-hydrogen`)
+     * with `ThinkingLevel.LOW` and structured JSON output, returning validated `groupKey -> categoryId` pairs.
+     */
+    suspend fun categorizeMerchantBatch(
+        groups: List<MerchantCategorizationGroup>,
+        categories: List<CategoryRecord>,
+        language: AiLanguage,
+    ): Map<String, String> {
+        if (groups.isEmpty() || categories.isEmpty()) return emptyMap()
+
+        val expenseCats = categories.filter { it.kind == CategoryKind.EXPENSE }
+        val incomeCats = categories.filter { it.kind == CategoryKind.INCOME }
+        val idToGroupKey = linkedMapOf<String, String>()
+        val groupsByKey = groups.associateBy { it.groupKey }
+
+        val prompt = buildString {
+            appendLine("Language hint: ${if (language == AiLanguage.RU) "Russian" else "English"}")
+            appendLine("Allowed EXPENSE categories (use ONLY for type=expense):")
+            for (cat in expenseCats) {
+                appendLine("- ${cat.id}: ${cat.name}")
+            }
+            appendLine("Allowed INCOME categories (use ONLY for type=income):")
+            for (cat in incomeCats) {
+                appendLine("- ${cat.id}: ${cat.name}")
+            }
+            appendLine()
+            appendLine("Merchant groups to categorize (return exact id -> categoryId for EVERY line):")
+            groups.forEachIndexed { index, group ->
+                val shortId = "g$index"
+                idToGroupKey[shortId] = group.groupKey
+                val scrubbedMerchant = PrivacyScrubber.scrub(group.displayMerchant).take(80)
+                val scrubbedNote = group.sampleNote?.let { PrivacyScrubber.scrub(it).take(60) }
+                val avgMinor = if (group.transactionIds.isNotEmpty()) {
+                    group.totalAmountMinor / group.transactionIds.size
+                } else {
+                    group.totalAmountMinor
+                }
+                val avgFormatted = MoneyFormatting.format(avgMinor, group.currencyCode)
+                val typeTag = if (group.transactionType == TransactionType.INCOME) "income" else "expense"
+                append("- id=$shortId | type=$typeTag | count=${group.transactionIds.size} | avg=$avgFormatted | merchant=\"$scrubbedMerchant\"")
+                if (!scrubbedNote.isNullOrBlank()) {
+                    append(" | note=\"$scrubbedNote\"")
+                }
+                appendLine()
+            }
+        }
+
+        val rawJson = runWithFallback(
+            primary = categorizationHydrogenModel,
+            fallback = fallbackCategorizationModel,
+            primaryName = GeminiModelOption.HYDROGEN.modelId,
+            onFallback = {},
+        ) { model ->
+            val sb = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                chunk.text?.let { sb.append(it) }
+            }
+            sb.toString().trim()
+        }
+
+        val cleaned = AiActionParser.stripCodeFence(rawJson)
+        val envelope = lenientJson.decodeFromString<StructuredCategorizationEnvelope>(cleaned)
+        val rawByGroupKey = linkedMapOf<String, String>()
+        for (item in envelope.assignments) {
+            val mappedGroupKey = idToGroupKey[item.id.trim()] ?: continue
+            rawByGroupKey[mappedGroupKey] = item.categoryId.trim()
+        }
+
+        return AiCategorizationGrouper.validateAssignments(
+            rawAssignments = rawByGroupKey,
+            groupsByKey = groupsByKey,
+            categories = categories,
+        )
     }
 
     override suspend fun generateInsights(

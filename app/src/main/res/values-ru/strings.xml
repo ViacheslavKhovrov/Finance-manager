@@ -389,6 +389,24 @@
     <string name="ai_open_budgets">Открыть бюджеты</string>
     <string name="ai_save_as_report">В отчёты</string>
 
+    <!-- AI-категоризация (Hydrogen) и удаление импортов -->
+    <string name="ai_cat_banner_title">Без категории: %1$d</string>
+    <string name="ai_cat_banner_subtitle">Разобрать все операции автоматически через Gemini Hydrogen</string>
+    <string name="ai_cat_action_button">AI-категории</string>
+    <string name="ai_cat_running_title">Gemini Hydrogen разбирает категории…</string>
+    <string name="ai_cat_running_progress">Обработано %1$d из %2$d (распределено: %3$d)</string>
+    <string name="ai_cat_stop_button">Стоп</string>
+    <string name="import_auto_categorize_title">Автокатегоризация (Gemini Hydrogen)</string>
+    <string name="import_auto_categorize_hint">Автоматически распределит категории по всем строкам сразу после импорта</string>
+    <string name="import_preview_income_count">Доходы: %1$d</string>
+    <string name="import_preview_expense_count">Расходы: %1$d</string>
+    <string name="import_delete_batch">Удалить</string>
+    <string name="import_delete_confirm_title">Удалить импортированные данные?</string>
+    <string name="import_delete_confirm_body">Будут навсегда удалены все %1$d операций из «%2$s», а балансы счетов восстановлены.</string>
+    <string name="activity_manage_imports">Импорты (%1$d)</string>
+    <string name="activity_imports_sheet_title">Импортированные выписки</string>
+    <string name="activity_imports_sheet_subtitle">Удалите выписку целиком в одно нажатие или запустите AI-категоризацию.</string>
+
     <!-- Plurals (Russian one/few/many/other) -->
     <plurals name="inbox_pending_count">
         <item quantity="one">%1$d операция ждёт в Inbox</item>

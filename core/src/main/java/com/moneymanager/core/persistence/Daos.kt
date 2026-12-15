@@ -404,6 +404,37 @@ interface TransactionDao {
     @Update
     suspend fun update(transaction: TransactionEntity)
 
+    @Query(
+        """
+        SELECT * FROM transactions
+        WHERE category_id IS NULL
+          AND type IN ('expense', 'income')
+          AND status IN ('posted', 'pending_review')
+          AND (:importBatchId IS NULL OR import_batch_id = :importBatchId)
+        ORDER BY occurred_at DESC
+        """
+    )
+    suspend fun getUncategorized(importBatchId: String? = null): List<TransactionEntity>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM transactions
+        WHERE category_id IS NULL
+          AND type IN ('expense', 'income')
+          AND status IN ('posted', 'pending_review')
+        """
+    )
+    fun observeUncategorizedCount(): Flow<Int>
+
+    @Query(
+        """
+        UPDATE transactions
+        SET category_id = :categoryId, updated_at = :updatedAt
+        WHERE id IN (:ids)
+        """
+    )
+    suspend fun bulkAssignCategory(ids: List<String>, categoryId: String, updatedAt: String): Int
+
     @Query("DELETE FROM transactions WHERE id = :id")
     suspend fun deleteById(id: String)
 
