@@ -10,6 +10,7 @@ import com.moneymanager.core.domain.DateRange
 import com.moneymanager.core.domain.DebtDirection
 import com.moneymanager.core.domain.DebtKind
 import com.moneymanager.core.domain.DebtStatus
+import com.moneymanager.core.domain.SpendingPeriodMode
 import com.moneymanager.core.domain.TransactionType
 import com.moneymanager.core.persistence.MoneyManagerDatabase
 import com.moneymanager.core.persistence.WidgetAccountSummary
@@ -142,7 +143,9 @@ class AnalyticsService(
         val categoriesById = db.categoryDao().getAll().associateBy { it.id }
         val txIds = txs.map { it.id }
         val splitsByTx = if (txIds.isNotEmpty()) {
-            db.transactionDao().getSplitsForTransactions(txIds).groupBy { it.transactionId }
+            txIds.chunked(500)
+                .flatMap { chunk -> db.transactionDao().getSplitsForTransactions(chunk) }
+                .groupBy { it.transactionId }
         } else {
             emptyMap()
         }
@@ -221,6 +224,15 @@ class AnalyticsService(
             netMinor = Math.subtractExact(income, expense),
             categoryBreakdown = breakdown,
         )
+    }
+
+    suspend fun computeSpendingSummary(
+        mode: SpendingPeriodMode,
+        anchorDate: LocalDate = DateFormatting.todayUtc(),
+        baseCurrencyCode: String? = null,
+    ): PeriodFinancialSummary {
+        val range = DateFormatting.spendingPeriodRange(anchorDate, mode)
+        return computePeriodSummary(range, baseCurrencyCode)
     }
 
     suspend fun computeCashFlow6Months(

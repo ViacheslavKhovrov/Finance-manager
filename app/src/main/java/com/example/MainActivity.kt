@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ai.configureAppCheck
 import com.example.designsystem.AppTheme
 import com.example.designsystem.MoneyManagerTheme
 import com.example.features.MainViewModel
@@ -116,6 +117,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         handleIncomingIntent(intent)
 
@@ -468,11 +470,11 @@ private fun MoneyManagerAppShell(
             MainTab.OVERVIEW -> {
                 OverviewScreen(
                     uiState = state,
-                    onToggleMask = viewModel::toggleMaskAmounts,
+                    onSelectPeriodMode = viewModel::setOverviewPeriodMode,
+                    onShiftPeriod = viewModel::shiftOverviewPeriod,
+                    onSelectAnchorDate = viewModel::setOverviewAnchorDate,
                     onOpenInbox = { showInboxSheet = true },
                     onOpenAiChat = { showAiChatSheet = true },
-                    onOpenAccount = { activeTab = MainTab.ACCOUNTS },
-                    onLoadDemoData = viewModel::loadDemoData,
                     contentPadding = innerPadding,
                 )
             }
@@ -503,6 +505,7 @@ private fun MoneyManagerAppShell(
             MainTab.ACCOUNTS -> {
                 AccountsScreen(
                     state = state,
+                    onToggleMask = viewModel::toggleMaskAmounts,
                     onCreateAccount = { name, type, bank, curr, opening, last4, cc ->
                         viewModel.createAccount(name, type, bank, curr, opening, last4, cc)
                     },
@@ -549,6 +552,7 @@ private fun MoneyManagerAppShell(
             state = state,
             onAsk = viewModel::askAi,
             onClearChat = viewModel::clearAiChat,
+            onUpdateGeminiConfig = viewModel::updateGeminiConfig,
             onOpenAiSettings = {
                 showAiChatSheet = false
                 secondaryRoute = SecondaryRoute.AI_SETTINGS

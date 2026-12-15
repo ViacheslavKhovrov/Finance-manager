@@ -25,7 +25,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
@@ -66,7 +65,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.designsystem.AppTheme
@@ -82,7 +80,6 @@ import com.moneymanager.core.domain.CategoryRecord
 import com.moneymanager.core.domain.CategoryKind
 import com.moneymanager.core.domain.CurrencyCode
 import com.moneymanager.core.domain.MoneyFormatting
-import com.moneymanager.core.services.CategoryBreakdownItem
 import com.moneymanager.core.services.MonthlyCashFlowPoint
 import com.moneymanager.core.services.NetWorthPoint
 import java.math.BigDecimal
@@ -164,7 +161,6 @@ private fun ReportsContent(
     onAskAi: () -> Unit,
 ) {
     val snap = state.analytics
-    var selectedCategoryId by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -176,30 +172,6 @@ private fun ReportsContent(
                 CompactAiInsightsCard(
                     insights = state.aiInsights,
                     onAskAi = onAskAi,
-                )
-            }
-        }
-
-        item {
-            SectionHeader(title = stringResource(R.string.insights_spending_by_category))
-            val breakdown = snap?.currentPeriod?.categoryBreakdown.orEmpty()
-            val totalExpense = snap?.currentPeriod?.expenseMinor ?: 0L
-            if (breakdown.isEmpty() || totalExpense <= 0L) {
-                EmptyStateCard(
-                    icon = Icons.Rounded.PieChart,
-                    title = stringResource(R.string.insights_spending_by_category),
-                    subtitle = stringResource(R.string.insights_no_expenses),
-                )
-            } else {
-                DonutCategoryCard(
-                    items = breakdown,
-                    totalExpenseMinor = totalExpense,
-                    currencyCode = state.baseCurrency,
-                    masked = state.maskAmounts,
-                    selectedCategoryId = selectedCategoryId,
-                    onSelectCategory = { id ->
-                        selectedCategoryId = if (selectedCategoryId == id) null else id
-                    },
                 )
             }
         }
@@ -291,151 +263,6 @@ private fun CompactAiInsightsCard(
                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
                         )
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DonutCategoryCard(
-    items: List<CategoryBreakdownItem>,
-    totalExpenseMinor: Long,
-    currencyCode: String,
-    masked: Boolean,
-    selectedCategoryId: String?,
-    onSelectCategory: (String?) -> Unit,
-) {
-    val selectedItem = items.firstOrNull { it.categoryId == selectedCategoryId }
-    val surfaceTrack = MaterialTheme.colorScheme.surfaceVariant
-    val primaryColor = MaterialTheme.colorScheme.primary
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(AppTheme.SpacingMd),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(
-                modifier = Modifier.size(196.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokeWidth = 28.dp.toPx()
-                    val diameter = size.minDimension - strokeWidth
-                    val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
-                    val arcSize = Size(diameter, diameter)
-
-                    drawArc(
-                        color = surfaceTrack,
-                        startAngle = 0f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokeWidth),
-                    )
-
-                    var startAngle = -90f
-                    val totalBd = BigDecimal(totalExpenseMinor.coerceAtLeast(1L))
-                    for (item in items) {
-                        val sweep = BigDecimal(item.amountMinor)
-                            .multiply(BigDecimal(360))
-                            .divide(totalBd, 4, RoundingMode.HALF_EVEN)
-                            .toFloat()
-                        if (sweep > 0.5f) {
-                            val baseColor = AppTheme.parseColorHex(item.colorHex, primaryColor)
-                            val drawColor = if (selectedCategoryId == null || selectedCategoryId == item.categoryId) {
-                                baseColor
-                            } else {
-                                baseColor.copy(alpha = 0.25f)
-                            }
-                            drawArc(
-                                color = drawColor,
-                                startAngle = startAngle,
-                                sweepAngle = (sweep - 1.5f).coerceAtLeast(0.5f),
-                                useCenter = false,
-                                topLeft = topLeft,
-                                size = arcSize,
-                                style = Stroke(width = strokeWidth, cap = StrokeCap.Butt),
-                            )
-                        }
-                        startAngle += sweep
-                    }
-                }
-
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = selectedItem?.categoryName ?: stringResource(R.string.overview_expense),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    MoneyText(
-                        amountMinor = selectedItem?.amountMinor ?: totalExpenseMinor,
-                        currencyCode = currencyCode,
-                        style = MaterialTheme.typography.titleLarge,
-                        masked = masked,
-                    )
-                    if (selectedItem != null) {
-                        Text(
-                            text = "${selectedItem.sharePct}%",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(AppTheme.SpacingMd))
-
-            items.take(8).forEach { item ->
-                val isSelected = selectedCategoryId == item.categoryId
-                val color = AppTheme.parseColorHex(item.colorHex, primaryColor)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(MaterialTheme.shapes.small)
-                        .background(
-                            if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                            else Color.Transparent
-                        )
-                        .clickable { onSelectCategory(item.categoryId) }
-                        .padding(horizontal = AppTheme.SpacingSm, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(12.dp)
-                            .clip(CircleShape)
-                            .background(color),
-                    )
-                    Spacer(modifier = Modifier.width(AppTheme.SpacingSm))
-                    Text(
-                        text = item.categoryName,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "${item.sharePct}%",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.width(AppTheme.SpacingSm))
-                    MoneyText(
-                        amountMinor = item.amountMinor,
-                        currencyCode = currencyCode,
-                        style = MaterialTheme.typography.titleSmall,
-                        masked = masked,
-                    )
                 }
             }
         }

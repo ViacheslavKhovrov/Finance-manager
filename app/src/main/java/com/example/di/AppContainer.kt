@@ -2,6 +2,7 @@ package com.example.di
 
 import android.content.Context
 import androidx.glance.appwidget.updateAll
+import com.example.ai.FirebaseAiLogicProvider
 import com.example.ai.GeminiNanoAiProvider
 import com.example.security.BiometricLockManager
 import com.example.security.KeystoreSecretStore
@@ -70,6 +71,7 @@ class AppContainer(private val appContext: Context) {
     val mmBackupImporter: MmBackupImporter = MmBackupImporter(database, appContext.cacheDir, fxConverter)
 
     val deterministicAi: DeterministicFinanceAiProvider = DeterministicFinanceAiProvider()
+    val firebaseAiLogic: FirebaseAiLogicProvider = FirebaseAiLogicProvider(deterministicAi)
     val geminiNanoAi: GeminiNanoAiProvider = GeminiNanoAiProvider(appContext, deterministicAi)
     val byokCloudAi: ByokCloudAiProvider = ByokCloudAiProvider(
         configProvider = { loadCloudAiConfig() },
@@ -92,6 +94,7 @@ class AppContainer(private val appContext: Context) {
     suspend fun activeAiProvider(): FinanceAiProvider {
         val mode = AiEngineMode.fromDb(getSetting(AppSettingKeys.AI_MODE))
         return when (mode) {
+            AiEngineMode.BUILTIN_GEMINI -> firebaseAiLogic
             AiEngineMode.DETERMINISTIC -> deterministicAi
             AiEngineMode.ON_DEVICE_NANO -> if (geminiNanoAi.isAvailable()) geminiNanoAi else deterministicAi
             AiEngineMode.CLOUD_BYOK -> if (byokCloudAi.isAvailable()) byokCloudAi else deterministicAi

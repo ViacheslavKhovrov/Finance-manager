@@ -1,14 +1,18 @@
 package com.example.features
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AiChatHistoryTurn
 import com.example.di.AppContainer
 import com.moneymanager.core.ai.AiEngineMode
 import com.moneymanager.core.ai.AiInsightItem
 import com.moneymanager.core.ai.AiLanguage
 import com.moneymanager.core.ai.AiMiniChart
 import com.moneymanager.core.ai.CloudAiVendor
+import com.moneymanager.core.ai.GeminiModelOption
+import com.moneymanager.core.ai.GeminiThinkingEffort
 import com.moneymanager.core.domain.AccountRecord
 import com.moneymanager.core.domain.AccountType
 import com.moneymanager.core.domain.AccountWithBalance
@@ -28,6 +32,7 @@ import com.moneymanager.core.domain.MatchType
 import com.moneymanager.core.domain.MerchantRuleRecord
 import com.moneymanager.core.domain.RecurringFrequency
 import com.moneymanager.core.domain.RecurringRuleRecord
+import com.moneymanager.core.domain.SpendingPeriodMode
 import com.moneymanager.core.domain.TransactionRecord
 import com.moneymanager.core.domain.TransactionSplitRecord
 import com.moneymanager.core.domain.TransactionType
@@ -40,9 +45,12 @@ import com.moneymanager.core.persistence.toDomain
 import com.moneymanager.core.persistence.toEntity
 import com.moneymanager.core.services.AnalyticsSnapshot
 import com.moneymanager.core.services.CreateTransactionRequest
+import com.moneymanager.core.services.PeriodFinancialSummary
 import com.moneymanager.core.services.SplitInput
 import com.moneymanager.core.services.SubscriptionCostSummary
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -62,6 +70,8 @@ data class ChatMessage(
     val chart: AiMiniChart? = null,
     val providerLabel: String? = null,
     val isPrivateOnDevice: Boolean = true,
+    val isError: Boolean = false,
+    val isStreaming: Boolean = false,
 )
 
 data class MainUiState(
@@ -76,7 +86,9 @@ data class MainUiState(
     val notificationCaptureEnabled: Boolean = false,
     val budgetAlertsEnabled: Boolean = true,
     val billAlertsEnabled: Boolean = true,
-    val aiMode: AiEngineMode = AiEngineMode.DETERMINISTIC,
+    val aiMode: AiEngineMode = AiEngineMode.BUILTIN_GEMINI,
+    val geminiModel: GeminiModelOption = GeminiModelOption.HYDROGEN,
+    val geminiEffort: GeminiThinkingEffort = GeminiThinkingEffort.LOW,
     val aiCloudVendor: CloudAiVendor = CloudAiVendor.CLAUDE,
     val aiCloudEndpoint: String = CloudAiVendor.CLAUDE.defaultEndpoint,
     val aiCloudModel: String = CloudAiVendor.CLAUDE.defaultModel,
@@ -95,6 +107,9 @@ data class MainUiState(
     val merchantRules: List<MerchantRuleRecord> = emptyList(),
     val importBatches: List<ImportBatchRecord> = emptyList(),
     val analytics: AnalyticsSnapshot? = null,
+    val overviewPeriodMode: SpendingPeriodMode = SpendingPeriodMode.MONTH,
+    val overviewAnchorDate: LocalDate = DateFormatting.todayUtc(),
+    val overviewSpendingSummary: PeriodFinancialSummary? = null,
     val aiInsights: List<AiInsightItem> = emptyList(),
     val chatMessages: List<ChatMessage> = emptyList(),
     val isAiThinking: Boolean = false,
@@ -142,6 +157,8 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
                 val map = settings.associate { it.key to it.value }
                 _uiState.update { cur ->
                     val vendor = CloudAiVendor.fromDb(map[AppSettingKeys.AI_CLOUD_PROVIDER])
+                    val parsedGeminiModel = GeminiModelOption.fromDb(map[AppSettingKeys.AI_GEMINI_MODEL])
+                    val parsedGeminiEffort = GeminiThinkingEffort.fromDb(map[AppSettingKeys.AI_GEMINI_EFFORT])
                     cur.copy(
                         isInitialized = true,
                         onboardingCompleted = map[AppSettingKeys.ONBOARDING_COMPLETED]?.toBooleanStrictOrNull() ?: false,
@@ -155,6 +172,8 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
                         budgetAlertsEnabled = map[AppSettingKeys.BUDGET_ALERTS_ENABLED]?.toBooleanStrictOrNull() ?: true,
                         billAlertsEnabled = map[AppSettingKeys.BILL_ALERTS_ENABLED]?.toBooleanStrictOrNull() ?: true,
                         aiMode = AiEngineMode.fromDb(map[AppSettingKeys.AI_MODE]),
+                        geminiModel = parsedGeminiModel,
+                        geminiEffort = parsedGeminiEffort,
                         aiCloudVendor = vendor,
                         aiCloudEndpoint = map[AppSettingKeys.AI_CLOUD_ENDPOINT]?.ifBlank { null } ?: vendor.defaultEndpoint,
                         aiCloudModel = map[AppSettingKeys.AI_CLOUD_MODEL]?.ifBlank { null } ?: vendor.defaultModel,
@@ -195,6 +214,12 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
     fun refreshAnalytics() {
         viewModelScope.launch(Dispatchers.IO) {
             val snap = container.analyticsService.buildFullSnapshot()
+            val curState = _uiState.value
+            val spendingSummary = container.analyticsService.computeSpendingSummary(
+                mode = curState.overviewPeriodMode,
+                anchorDate = curState.overviewAnchorDate,
+                baseCurrencyCode = snap.baseCurrencyCode,
+            )
             val subSummary = container.recurringService.computeSubscriptionCostSummary(snap.baseCurrencyCode)
             val lang = currentAiLanguage()
             val insights = container.activeAiProvider().generateInsights(lang, snap)
@@ -202,9 +227,47 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
             _uiState.update {
                 it.copy(
                     analytics = snap,
+                    overviewSpendingSummary = spendingSummary,
                     subscriptionSummary = subSummary,
                     aiInsights = insights,
                 )
+            }
+        }
+    }
+
+    fun setOverviewPeriodMode(mode: SpendingPeriodMode) {
+        val anchor = _uiState.value.overviewAnchorDate
+        _uiState.update { it.copy(overviewPeriodMode = mode) }
+        refreshOverviewSpending(mode, anchor)
+    }
+
+    fun shiftOverviewPeriod(delta: Int) {
+        val cur = _uiState.value
+        val nextAnchor = DateFormatting.shiftAnchorDate(cur.overviewAnchorDate, cur.overviewPeriodMode, delta)
+        _uiState.update { it.copy(overviewAnchorDate = nextAnchor) }
+        refreshOverviewSpending(cur.overviewPeriodMode, nextAnchor)
+    }
+
+    fun setOverviewAnchorDate(date: LocalDate) {
+        val mode = _uiState.value.overviewPeriodMode
+        _uiState.update { it.copy(overviewAnchorDate = date) }
+        refreshOverviewSpending(mode, date)
+    }
+
+    private fun refreshOverviewSpending(mode: SpendingPeriodMode, anchorDate: LocalDate) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val base = _uiState.value.analytics?.baseCurrencyCode ?: _uiState.value.baseCurrency
+            val summary = container.analyticsService.computeSpendingSummary(
+                mode = mode,
+                anchorDate = anchorDate,
+                baseCurrencyCode = base,
+            )
+            _uiState.update { cur ->
+                if (cur.overviewPeriodMode == mode && cur.overviewAnchorDate == anchorDate) {
+                    cur.copy(overviewSpendingSummary = summary)
+                } else {
+                    cur
+                }
             }
         }
     }
@@ -693,7 +756,11 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
 
     fun askAi(question: String) {
         val trimmed = question.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() || _uiState.value.isAiThinking) return
+        val priorHistory = _uiState.value.chatMessages
+            .filter { !it.isError && it.text.isNotBlank() }
+            .map { AiChatHistoryTurn(isUser = it.isUser, text = it.text) }
+
         _uiState.update {
             it.copy(
                 chatMessages = it.chatMessages + ChatMessage(isUser = true, text = trimmed),
@@ -702,39 +769,138 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
         }
         viewModelScope.launch(Dispatchers.IO) {
             val lang = currentAiLanguage()
+            val activeMode = AiEngineMode.fromDb(container.getSetting(AppSettingKeys.AI_MODE))
+            val streamingId = UUID.randomUUID().toString()
             try {
                 val snap = _uiState.value.analytics ?: container.analyticsService.buildFullSnapshot()
-                val provider = container.activeAiProvider()
-                val response = runCatching {
-                    provider.answer(trimmed, lang, snap)
-                }.getOrElse {
-                    container.deterministicAi.answer(trimmed, lang, snap)
-                }
-                _uiState.update {
-                    it.copy(
-                        chatMessages = it.chatMessages + ChatMessage(
+                if (activeMode == AiEngineMode.BUILTIN_GEMINI) {
+                    val selectedModel = GeminiModelOption.fromDb(container.getSetting(AppSettingKeys.AI_GEMINI_MODEL))
+                    val selectedEffort = GeminiThinkingEffort.fromDb(container.getSetting(AppSettingKeys.AI_GEMINI_EFFORT))
+                    val streamingLabel = "Gemini ${selectedModel.shortName}"
+                    val response = container.firebaseAiLogic.answerStream(
+                        question = trimmed,
+                        history = priorHistory,
+                        language = lang,
+                        snapshot = snap,
+                        modelOption = selectedModel,
+                        thinkingEffort = selectedEffort,
+                        onReset = {
+                            _uiState.update { state ->
+                                state.copy(chatMessages = state.chatMessages.filterNot { it.id == streamingId })
+                            }
+                        },
+                        onChunk = { partialText ->
+                            _uiState.update { state ->
+                                val exists = state.chatMessages.any { it.id == streamingId }
+                                val updatedList = if (exists) {
+                                    state.chatMessages.map { msg ->
+                                        if (msg.id == streamingId) msg.copy(text = partialText, isStreaming = true) else msg
+                                    }
+                                } else {
+                                    state.chatMessages + ChatMessage(
+                                        id = streamingId,
+                                        isUser = false,
+                                        text = partialText,
+                                        providerLabel = streamingLabel,
+                                        isPrivateOnDevice = false,
+                                        isStreaming = true,
+                                    )
+                                }
+                                state.copy(chatMessages = updatedList)
+                            }
+                        },
+                    )
+                    _uiState.update { state ->
+                        val exists = state.chatMessages.any { it.id == streamingId }
+                        val finalMsg = ChatMessage(
+                            id = streamingId,
                             isUser = false,
                             text = response.text,
                             chart = response.chart,
                             providerLabel = response.providerLabel,
                             isPrivateOnDevice = response.isPrivateOnDevice,
+                            isStreaming = false,
+                        )
+                        val updatedList = if (exists) {
+                            state.chatMessages.map { if (it.id == streamingId) finalMsg else it }
+                        } else {
+                            state.chatMessages + finalMsg
+                        }
+                        state.copy(chatMessages = updatedList, isAiThinking = false)
+                    }
+                } else {
+                    val provider = container.activeAiProvider()
+                    val response = runCatching {
+                        provider.answer(trimmed, lang, snap)
+                    }.getOrElse { err ->
+                        if (err is CancellationException) throw err
+                        Log.w(TAG, "Active AI provider (${provider.providerId}) failed, falling back to offline", err)
+                        container.deterministicAi.answer(trimmed, lang, snap)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            chatMessages = it.chatMessages + ChatMessage(
+                                isUser = false,
+                                text = response.text,
+                                chart = response.chart,
+                                providerLabel = response.providerLabel,
+                                isPrivateOnDevice = response.isPrivateOnDevice,
+                            ),
+                            isAiThinking = false,
+                        )
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "AI generation timed out", e)
+                val timeoutText = if (lang == AiLanguage.RU) {
+                    "Превышено время ожидания ответа Gemini. Проверьте интернет и попробуйте ещё раз."
+                } else {
+                    "Gemini timed out. Please check your connection and try again."
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        chatMessages = state.chatMessages.filterNot { it.id == streamingId } + ChatMessage(
+                            isUser = false,
+                            text = timeoutText,
+                            providerLabel = "Gemini",
+                            isPrivateOnDevice = false,
+                            isError = true,
                         ),
                         isAiThinking = false,
                     )
                 }
-            } catch (_: Throwable) {
-                val fallbackText = if (lang == AiLanguage.RU) {
-                    "Не удалось обработать запрос. Попробуйте задать вопрос ещё раз."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "AI generation failed (mode=$activeMode)", e)
+                val detail = e.localizedMessage?.takeIf { it.isNotBlank() }
+                val errorText = if (activeMode == AiEngineMode.BUILTIN_GEMINI) {
+                    if (lang == AiLanguage.RU) {
+                        if (detail != null) "Ошибка Gemini: $detail" else "Не удалось получить ответ от Gemini. Попробуйте ещё раз."
+                    } else {
+                        if (detail != null) "Gemini error: $detail" else "Could not get a response from Gemini. Please try again."
+                    }
                 } else {
-                    "Could not process your question. Please try asking again."
+                    if (lang == AiLanguage.RU) {
+                        "Не удалось обработать запрос. Попробуйте задать вопрос ещё раз."
+                    } else {
+                        "Could not process your question. Please try asking again."
+                    }
                 }
-                _uiState.update {
-                    it.copy(
-                        chatMessages = it.chatMessages + ChatMessage(
+                _uiState.update { state ->
+                    state.copy(
+                        chatMessages = state.chatMessages.filterNot { it.id == streamingId } + ChatMessage(
                             isUser = false,
-                            text = fallbackText,
-                            providerLabel = if (lang == AiLanguage.RU) "Локальный анализ" else "On-Device AI",
-                            isPrivateOnDevice = true,
+                            text = errorText,
+                            providerLabel = if (activeMode == AiEngineMode.BUILTIN_GEMINI) {
+                                "Gemini"
+                            } else if (lang == AiLanguage.RU) {
+                                "Локальный анализ"
+                            } else {
+                                "On-Device AI"
+                            },
+                            isPrivateOnDevice = activeMode != AiEngineMode.BUILTIN_GEMINI,
+                            isError = true,
                         ),
                         isAiThinking = false,
                     )
@@ -751,8 +917,18 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
         _uiState.update { it.copy(chatMessages = emptyList(), isAiThinking = false) }
     }
 
+    fun updateGeminiConfig(model: GeminiModelOption, effort: GeminiThinkingEffort) {
+        _uiState.update { it.copy(geminiModel = model, geminiEffort = effort) }
+        viewModelScope.launch(Dispatchers.IO) {
+            container.setSetting(AppSettingKeys.AI_GEMINI_MODEL, model.modelId)
+            container.setSetting(AppSettingKeys.AI_GEMINI_EFFORT, effort.dbValue)
+        }
+    }
+
     fun updateAiSettings(
         mode: AiEngineMode,
+        geminiModel: GeminiModelOption,
+        geminiEffort: GeminiThinkingEffort,
         vendor: CloudAiVendor,
         endpoint: String,
         model: String,
@@ -760,13 +936,21 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             container.setSetting(AppSettingKeys.AI_MODE, mode.dbValue)
+            container.setSetting(AppSettingKeys.AI_GEMINI_MODEL, geminiModel.modelId)
+            container.setSetting(AppSettingKeys.AI_GEMINI_EFFORT, geminiEffort.dbValue)
             container.setSetting(AppSettingKeys.AI_CLOUD_PROVIDER, vendor.dbValue)
             container.setSetting(AppSettingKeys.AI_CLOUD_ENDPOINT, endpoint.trim())
             container.setSetting(AppSettingKeys.AI_CLOUD_MODEL, model.trim())
             if (newApiKey != null) {
                 container.secretStore.saveCloudApiKey(newApiKey)
             }
-            _uiState.update { it.copy(hasCloudApiKey = container.secretStore.hasCloudApiKey()) }
+            _uiState.update {
+                it.copy(
+                    geminiModel = geminiModel,
+                    geminiEffort = geminiEffort,
+                    hasCloudApiKey = container.secretStore.hasCloudApiKey(),
+                )
+            }
             refreshAnalytics()
             postStatusMessage("AI settings saved")
         }
@@ -790,6 +974,8 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
     }
 
     companion object {
+        private const val TAG = "MainViewModel"
+
         fun factory(container: AppContainer): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")

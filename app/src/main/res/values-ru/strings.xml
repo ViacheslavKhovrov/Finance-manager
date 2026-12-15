@@ -57,6 +57,18 @@
     <string name="overview_upcoming_bills">Ближайшие списания (14 дн.)</string>
     <string name="overview_no_upcoming">На ближайшие 14 дней списаний не запланировано.</string>
     <string name="overview_no_accounts">Добавьте первый счёт или загрузите демо-данные Казахстана.</string>
+    <string name="period_day">День</string>
+    <string name="period_week">Неделя</string>
+    <string name="period_month">Месяц</string>
+    <string name="period_year">Год</string>
+    <string name="period_all_time">Всё время</string>
+    <string name="period_previous">Предыдущий период</string>
+    <string name="period_next">Следующий период</string>
+    <string name="period_pick_day">Выбрать день</string>
+    <string name="period_pick_week">Выбрать неделю</string>
+    <string name="period_pick_month">Выбрать месяц</string>
+    <string name="period_pick_year">Выбрать год</string>
+    <string name="period_today">Сегодня</string>
 
     <!-- Inbox -->
     <string name="inbox_title">Проверка Inbox</string>
@@ -208,9 +220,18 @@
     <string name="ai_chip_installments">Нагрузка по рассрочкам</string>
     <string name="ai_chip_overspending">Где я переплачиваю?</string>
     <string name="ai_clear_chat">Очистить чат</string>
+    <string name="ai_badge_gemini">Gemini</string>
     <string name="ai_badge_offline">Офлайн</string>
     <string name="ai_badge_on_device">На устройстве</string>
     <string name="ai_settings_title">Помощник и приватность</string>
+    <string name="ai_mode_builtin_gemini">Встроенный Gemini (без API-ключа)</string>
+    <string name="ai_mode_builtin_gemini_desc">Работает сразу без ввода API-ключа. Номера карт, ИИН, телефоны и заметки удаляются локально — передаются только итоги по категориям.</string>
+    <string name="ai_gemini_model_label">Модель Gemini</string>
+    <string name="ai_gemini_effort_label">Уровень размышления</string>
+    <string name="ai_effort_low">Низкий</string>
+    <string name="ai_effort_medium">Средний</string>
+    <string name="ai_effort_high">Высокий</string>
+    <string name="ai_gemini_privacy_note">Личные данные и сырые заметки удаляются на устройстве перед каждым запросом к Gemini.</string>
     <string name="ai_mode_offline">Встроенный офлайн-анализ</string>
     <string name="ai_mode_offline_desc">Работает мгновенно без интернета. Данные не покидают телефон.</string>
     <string name="ai_mode_nano">Локальная умная модель</string>

@@ -8,13 +8,52 @@ enum class AiLanguage {
 }
 
 enum class AiEngineMode(val dbValue: String) {
+    BUILTIN_GEMINI("builtin_gemini"),
     DETERMINISTIC("deterministic"),
     ON_DEVICE_NANO("gemini_nano"),
     CLOUD_BYOK("cloud_byok");
 
     companion object {
         fun fromDb(value: String?): AiEngineMode =
-            entries.firstOrNull { it.dbValue == value } ?: DETERMINISTIC
+            entries.firstOrNull { it.dbValue == value } ?: BUILTIN_GEMINI
+    }
+}
+
+enum class GeminiModelOption(
+    val modelId: String,
+    val displayName: String,
+    val shortName: String,
+) {
+    HYDROGEN(
+        modelId = "gemini-4-hydrogen",
+        displayName = "Gemini 4 Hydrogen",
+        shortName = "4 Hydrogen",
+    ),
+    NEON(
+        modelId = "gemini-4-neon",
+        displayName = "Gemini 4 Neon",
+        shortName = "4 Neon",
+    ),
+    ARGON(
+        modelId = "gemini-4-argon",
+        displayName = "Gemini 4 Argon",
+        shortName = "4 Argon",
+    );
+
+    companion object {
+        fun fromDb(value: String?): GeminiModelOption =
+            entries.firstOrNull { it.modelId == value } ?: HYDROGEN
+    }
+}
+
+enum class GeminiThinkingEffort(val dbValue: String) {
+    LOW("low"),
+    MEDIUM("medium"),
+    HIGH("high");
+
+    companion object {
+        fun fromDb(value: String?): GeminiThinkingEffort =
+            entries.firstOrNull { it.dbValue == value } ?: LOW
     }
 }
 

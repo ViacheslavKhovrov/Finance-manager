@@ -1,8 +1,10 @@
 package com.example.features.accounts
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -26,6 +29,8 @@ import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -49,9 +54,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -88,6 +96,7 @@ import kotlin.math.abs
 @Composable
 fun AccountsScreen(
     state: MainUiState,
+    onToggleMask: () -> Unit,
     onCreateAccount: (
         name: String,
         type: AccountType,
@@ -118,6 +127,7 @@ fun AccountsScreen(
     val debitAndCash = state.accounts.filter { it.account.type != AccountType.CREDIT_CARD }
     val creditCards = state.accounts.filter { it.account.type == AccountType.CREDIT_CARD }
     val activeDebts = state.debts.filter { it.debt.status == DebtStatus.ACTIVE }
+    val baseCurrency = state.analytics?.baseCurrencyCode ?: state.baseCurrency
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -129,6 +139,16 @@ fun AccountsScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingMd),
     ) {
+        // 0. Net Worth Hero Card (tap to mask/unmask)
+        item {
+            AccountsNetWorthHeroCard(
+                netWorthMinor = state.analytics?.netWorthMinor ?: 0L,
+                currencyCode = baseCurrency,
+                masked = state.maskAmounts,
+                onToggleMask = onToggleMask,
+            )
+        }
+
         // 1. Debit & Cash
         item {
             SectionHeader(
@@ -1182,3 +1202,60 @@ private fun AddSubscriptionSheet(
         }
     }
 }
+
+@Composable
+private fun AccountsNetWorthHeroCard(
+    netWorthMinor: Long,
+    currencyCode: String,
+    masked: Boolean,
+    onToggleMask: () -> Unit,
+) {
+    val gradient = Brush.linearGradient(
+        colors = listOf(Color(0xFF0B253A), Color(0xFF0E4D3D), Color(0xFF136F56)),
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AppTheme.RadiusLg))
+            .background(gradient)
+            .clickable(onClick = onToggleMask)
+            .padding(AppTheme.SpacingLg)
+            .testTag("net_worth_card"),
+    ) {
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.overview_net_worth),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White.copy(alpha = 0.8f),
+                )
+                Icon(
+                    imageVector = if (masked) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    contentDescription = stringResource(R.string.overview_tap_to_mask),
+                    tint = Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(modifier = Modifier.height(AppTheme.SpacingSm))
+            MoneyText(
+                amountMinor = netWorthMinor,
+                currencyCode = currencyCode,
+                style = MaterialTheme.typography.displaySmall,
+                color = Color.White,
+                masked = masked,
+                modifier = Modifier.testTag("net_worth_amount"),
+            )
+            Spacer(modifier = Modifier.height(AppTheme.SpacingXs))
+            Text(
+                text = stringResource(R.string.overview_tap_to_mask),
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White.copy(alpha = 0.65f),
+            )
+        }
+    }
+}
+

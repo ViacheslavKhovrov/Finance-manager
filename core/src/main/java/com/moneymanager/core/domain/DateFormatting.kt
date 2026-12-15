@@ -8,6 +8,14 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
+enum class SpendingPeriodMode {
+    DAY,
+    WEEK,
+    MONTH,
+    YEAR,
+    ALL_TIME,
+}
+
 data class DateRange(
     val startDate: LocalDate,
     val endDate: LocalDate,
@@ -21,6 +29,33 @@ object DateFormatting {
     private val isoUtcFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'")
         .withZone(ZoneOffset.UTC)
     private val localDateFormatter: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
+
+    fun spendingPeriodRange(anchorDate: LocalDate, mode: SpendingPeriodMode): DateRange = when (mode) {
+        SpendingPeriodMode.DAY -> DateRange(anchorDate, anchorDate)
+        SpendingPeriodMode.WEEK -> {
+            val dowOffset = (anchorDate.dayOfWeek.value - 1).toLong() // Monday = 0 .. Sunday = 6
+            val start = anchorDate.minusDays(dowOffset)
+            DateRange(start, start.plusDays(6))
+        }
+        SpendingPeriodMode.MONTH -> {
+            val ym = YearMonth.from(anchorDate)
+            DateRange(ym.atDay(1), ym.atEndOfMonth())
+        }
+        SpendingPeriodMode.YEAR -> {
+            DateRange(LocalDate.of(anchorDate.year, 1, 1), LocalDate.of(anchorDate.year, 12, 31))
+        }
+        SpendingPeriodMode.ALL_TIME -> {
+            DateRange(LocalDate.of(1970, 1, 1), LocalDate.of(2099, 12, 31))
+        }
+    }
+
+    fun shiftAnchorDate(anchorDate: LocalDate, mode: SpendingPeriodMode, delta: Int): LocalDate = when (mode) {
+        SpendingPeriodMode.DAY -> anchorDate.plusDays(delta.toLong())
+        SpendingPeriodMode.WEEK -> anchorDate.plusWeeks(delta.toLong())
+        SpendingPeriodMode.MONTH -> anchorDate.plusMonths(delta.toLong())
+        SpendingPeriodMode.YEAR -> anchorDate.plusYears(delta.toLong())
+        SpendingPeriodMode.ALL_TIME -> anchorDate
+    }
 
     fun nowUtcIso(): String = isoUtcFormatter.format(Instant.now())
 

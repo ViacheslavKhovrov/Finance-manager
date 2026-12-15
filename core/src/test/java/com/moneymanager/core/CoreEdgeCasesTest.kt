@@ -9,10 +9,12 @@ import com.moneymanager.core.automation.RuleEngine
 import com.moneymanager.core.domain.AccountType
 import com.moneymanager.core.domain.BankProvider
 import com.moneymanager.core.domain.CurrencyCode
+import com.moneymanager.core.domain.DateFormatting
 import com.moneymanager.core.domain.DebtDirection
 import com.moneymanager.core.domain.DebtStatus
 import com.moneymanager.core.domain.MoneyFormatting
 import com.moneymanager.core.domain.RecurringFrequency
+import com.moneymanager.core.domain.SpendingPeriodMode
 import com.moneymanager.core.domain.TransactionType
 import com.moneymanager.core.importexport.FreedomPdfParser
 import com.moneymanager.core.importexport.HalykPdfParser
@@ -236,5 +238,77 @@ class CoreEdgeCasesTest {
     fun compactMoneyFormattingUsesBigDecimalOnly() {
         assertEquals("1.5M ₸", MoneyFormatting.formatCompact(1_500_000_00L, CurrencyCode.KZT))
         assertEquals("$250K", MoneyFormatting.formatCompact(250_000_00L, CurrencyCode.USD))
+    }
+
+    @Test
+    fun spendingSummaryFiltersByDayWeekMonthYearAndAllTime() = runTest {
+        val acc = accountService.createAccount("Kaspi", AccountType.DEBIT_CARD, BankProvider.KASPI, CurrencyCode.KZT, 500_000_00L)
+
+        // Same day: Wed 2026-06-10
+        txService.createTransaction(
+            CreateTransactionRequest(
+                type = TransactionType.EXPENSE,
+                accountId = acc.id,
+                amountMinor = 1_000_00L,
+                currencyCode = CurrencyCode.KZT,
+                categoryId = SystemCategoryIds.GROCERIES,
+                occurredAtIso = "2026-06-10T10:00:00Z",
+            )
+        )
+        // Same week (Mon 2026-06-08)
+        txService.createTransaction(
+            CreateTransactionRequest(
+                type = TransactionType.EXPENSE,
+                accountId = acc.id,
+                amountMinor = 2_000_00L,
+                currencyCode = CurrencyCode.KZT,
+                categoryId = SystemCategoryIds.DINING,
+                occurredAtIso = "2026-06-08T12:00:00Z",
+            )
+        )
+        // Same month (2026-06-25)
+        txService.createTransaction(
+            CreateTransactionRequest(
+                type = TransactionType.EXPENSE,
+                accountId = acc.id,
+                amountMinor = 4_000_00L,
+                currencyCode = CurrencyCode.KZT,
+                categoryId = SystemCategoryIds.TRANSPORT,
+                occurredAtIso = "2026-06-25T15:00:00Z",
+            )
+        )
+        // Same year (2026-02-14)
+        txService.createTransaction(
+            CreateTransactionRequest(
+                type = TransactionType.EXPENSE,
+                accountId = acc.id,
+                amountMinor = 8_000_00L,
+                currencyCode = CurrencyCode.KZT,
+                categoryId = SystemCategoryIds.SHOPPING,
+                occurredAtIso = "2026-02-14T18:00:00Z",
+            )
+        )
+        // Previous year (2025-11-20)
+        txService.createTransaction(
+            CreateTransactionRequest(
+                type = TransactionType.EXPENSE,
+                accountId = acc.id,
+                amountMinor = 16_000_00L,
+                currencyCode = CurrencyCode.KZT,
+                categoryId = SystemCategoryIds.GROCERIES,
+                occurredAtIso = "2025-11-20T09:00:00Z",
+            )
+        )
+
+        val anchor = LocalDate.of(2026, 6, 10)
+        assertEquals(1_000_00L, analyticsService.computeSpendingSummary(SpendingPeriodMode.DAY, anchor).expenseMinor)
+        assertEquals(3_000_00L, analyticsService.computeSpendingSummary(SpendingPeriodMode.WEEK, anchor).expenseMinor)
+        assertEquals(7_000_00L, analyticsService.computeSpendingSummary(SpendingPeriodMode.MONTH, anchor).expenseMinor)
+        assertEquals(15_000_00L, analyticsService.computeSpendingSummary(SpendingPeriodMode.YEAR, anchor).expenseMinor)
+        assertEquals(31_000_00L, analyticsService.computeSpendingSummary(SpendingPeriodMode.ALL_TIME, anchor).expenseMinor)
+
+        // Verify shifting periods moves cleanly to previous year / month
+        val prevYearAnchor = DateFormatting.shiftAnchorDate(anchor, SpendingPeriodMode.YEAR, -1)
+        assertEquals(16_000_00L, analyticsService.computeSpendingSummary(SpendingPeriodMode.YEAR, prevYearAnchor).expenseMinor)
     }
 }

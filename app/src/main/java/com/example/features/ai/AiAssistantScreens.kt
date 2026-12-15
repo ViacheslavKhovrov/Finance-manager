@@ -1,6 +1,7 @@
 package com.example.features.ai
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,8 +30,12 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -73,6 +78,8 @@ import com.example.features.MainUiState
 import com.moneymanager.core.ai.AiEngineMode
 import com.moneymanager.core.ai.AiMiniChart
 import com.moneymanager.core.ai.CloudAiVendor
+import com.moneymanager.core.ai.GeminiModelOption
+import com.moneymanager.core.ai.GeminiThinkingEffort
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -82,12 +89,14 @@ fun FinanceAiChatSheet(
     state: MainUiState,
     onAsk: (String) -> Unit,
     onClearChat: () -> Unit,
+    onUpdateGeminiConfig: (GeminiModelOption, GeminiThinkingEffort) -> Unit,
     onOpenAiSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
     var input by remember { mutableStateOf("") }
+    var showGeminiPicker by remember { mutableStateOf(false) }
 
     val quickPrompts = listOf(
         stringResource(R.string.ai_chip_spending),
@@ -104,8 +113,11 @@ fun FinanceAiChatSheet(
         }
     }
 
-    LaunchedEffect(state.chatMessages.size, state.isAiThinking) {
-        val itemCount = state.chatMessages.size + if (state.isAiThinking) 1 else 0
+    val isStreamingReply = state.chatMessages.any { it.isStreaming }
+    val showThinkingIndicator = state.isAiThinking && !isStreamingReply
+
+    LaunchedEffect(state.chatMessages.size, state.chatMessages.lastOrNull()?.text?.length, showThinkingIndicator) {
+        val itemCount = state.chatMessages.size + if (showThinkingIndicator) 1 else 0
         if (itemCount > 0) {
             listState.animateScrollToItem(itemCount - 1)
         }
@@ -163,6 +175,7 @@ fun FinanceAiChatSheet(
                         label = {
                             Text(
                                 when (state.aiMode) {
+                                    AiEngineMode.BUILTIN_GEMINI -> stringResource(R.string.ai_badge_gemini)
                                     AiEngineMode.DETERMINISTIC -> stringResource(R.string.ai_badge_offline)
                                     AiEngineMode.ON_DEVICE_NANO -> stringResource(R.string.ai_badge_on_device)
                                     AiEngineMode.CLOUD_BYOK -> vendorLabel(state.aiCloudVendor)
@@ -171,13 +184,65 @@ fun FinanceAiChatSheet(
                         },
                         leadingIcon = {
                             Icon(
-                                imageVector = if (state.aiMode == AiEngineMode.CLOUD_BYOK) Icons.Rounded.Cloud else Icons.Rounded.VerifiedUser,
+                                imageVector = when (state.aiMode) {
+                                    AiEngineMode.BUILTIN_GEMINI -> Icons.Rounded.AutoAwesome
+                                    AiEngineMode.CLOUD_BYOK -> Icons.Rounded.Cloud
+                                    AiEngineMode.DETERMINISTIC, AiEngineMode.ON_DEVICE_NANO -> Icons.Rounded.VerifiedUser
+                                },
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                             )
                         },
                         modifier = Modifier.testTag("ai_chat_settings_chip"),
                     )
+                }
+            }
+
+            if (state.aiMode == AiEngineMode.BUILTIN_GEMINI) {
+                Spacer(modifier = Modifier.height(AppTheme.SpacingXs))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm),
+                ) {
+                    FilterChip(
+                        selected = showGeminiPicker,
+                        onClick = { showGeminiPicker = !showGeminiPicker },
+                        label = {
+                            Text("${state.geminiModel.shortName} · ${effortLabel(state.geminiEffort)}")
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        trailingIcon = {
+                            Icon(
+                                imageVector = if (showGeminiPicker) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        modifier = Modifier.testTag("ai_chat_gemini_config_chip"),
+                    )
+                }
+
+                AnimatedVisibility(visible = showGeminiPicker) {
+                    Column(modifier = Modifier.padding(top = AppTheme.SpacingXs)) {
+                        GeminiConfigCard(
+                            selectedModel = state.geminiModel,
+                            selectedEffort = state.geminiEffort,
+                            onSelectModel = { newModel ->
+                                onUpdateGeminiConfig(newModel, state.geminiEffort)
+                            },
+                            onSelectEffort = { newEffort ->
+                                onUpdateGeminiConfig(state.geminiModel, newEffort)
+                            },
+                            showPrivacyNote = false,
+                        )
+                    }
                 }
             }
 
@@ -216,7 +281,12 @@ fun FinanceAiChatSheet(
                         ) {
                             Column(modifier = Modifier.padding(AppTheme.SpacingMd)) {
                                 Text(
-                                    text = stringResource(R.string.ai_mode_offline_desc),
+                                    text = when (state.aiMode) {
+                                        AiEngineMode.BUILTIN_GEMINI -> stringResource(R.string.ai_mode_builtin_gemini_desc)
+                                        AiEngineMode.DETERMINISTIC -> stringResource(R.string.ai_mode_offline_desc)
+                                        AiEngineMode.ON_DEVICE_NANO -> stringResource(R.string.ai_mode_nano_desc)
+                                        AiEngineMode.CLOUD_BYOK -> stringResource(R.string.ai_mode_cloud_desc)
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -229,7 +299,7 @@ fun FinanceAiChatSheet(
                     }
                 }
 
-                if (state.isAiThinking) {
+                if (showThinkingIndicator) {
                     item(key = "ai_thinking_indicator") {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -284,15 +354,20 @@ fun FinanceAiChatSheet(
 @Composable
 private fun ChatBubble(message: ChatMessage, masked: Boolean) {
     val alignment = if (message.isUser) Alignment.End else Alignment.Start
-    val bgColor = if (message.isUser) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant
+    val bgColor = when {
+        message.isUser -> MaterialTheme.colorScheme.primary
+        message.isError -> MaterialTheme.colorScheme.errorContainer
+        else -> MaterialTheme.colorScheme.surfaceVariant
     }
-    val textColor = if (message.isUser) {
-        MaterialTheme.colorScheme.onPrimary
+    val textColor = when {
+        message.isUser -> MaterialTheme.colorScheme.onPrimary
+        message.isError -> MaterialTheme.colorScheme.onErrorContainer
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val metaColor = if (message.isError) {
+        MaterialTheme.colorScheme.onErrorContainer
     } else {
-        MaterialTheme.colorScheme.onSurface
+        MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     Column(
@@ -308,11 +383,19 @@ private fun ChatBubble(message: ChatMessage, masked: Boolean) {
                 modifier = Modifier.padding(AppTheme.SpacingMd),
                 verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm),
             ) {
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = textColor,
-                )
+                if (message.isUser || message.isError) {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = textColor,
+                    )
+                } else {
+                    MarkdownText(
+                        markdown = message.text,
+                        color = textColor,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
                 if (!message.isUser && message.chart != null && message.chart.bars.isNotEmpty()) {
                     AiMiniChartView(chart = message.chart, masked = masked)
                 }
@@ -321,17 +404,31 @@ private fun ChatBubble(message: ChatMessage, masked: Boolean) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        val badgeIcon = when {
+                            message.isError -> Icons.Rounded.ErrorOutline
+                            message.providerLabel.startsWith("Gemini") -> Icons.Rounded.AutoAwesome
+                            message.isPrivateOnDevice -> Icons.Rounded.VerifiedUser
+                            else -> Icons.Rounded.Cloud
+                        }
                         Icon(
-                            imageVector = if (message.isPrivateOnDevice) Icons.Rounded.VerifiedUser else Icons.Rounded.Cloud,
+                            imageVector = badgeIcon,
                             contentDescription = null,
                             modifier = Modifier.size(14.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = metaColor,
                         )
                         Text(
                             text = message.providerLabel,
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = metaColor,
                         )
+                        if (message.isStreaming) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                strokeWidth = 1.5.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
                 }
             }
@@ -407,13 +504,23 @@ private fun AiMiniChartView(chart: AiMiniChart, masked: Boolean) {
 @Composable
 fun AiSettingsScreen(
     state: MainUiState,
-    onSave: (mode: AiEngineMode, vendor: CloudAiVendor, endpoint: String, model: String, newApiKey: String?) -> Unit,
+    onSave: (
+        mode: AiEngineMode,
+        geminiModel: GeminiModelOption,
+        geminiEffort: GeminiThinkingEffort,
+        vendor: CloudAiVendor,
+        endpoint: String,
+        model: String,
+        newApiKey: String?,
+    ) -> Unit,
     onClearKey: () -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
 
     var mode by remember(state.aiMode) { mutableStateOf(state.aiMode) }
+    var geminiModel by remember(state.geminiModel) { mutableStateOf(state.geminiModel) }
+    var geminiEffort by remember(state.geminiEffort) { mutableStateOf(state.geminiEffort) }
     var vendor by remember(state.aiCloudVendor) { mutableStateOf(state.aiCloudVendor) }
     var endpoint by remember(state.aiCloudEndpoint) { mutableStateOf(state.aiCloudEndpoint) }
     var model by remember(state.aiCloudModel) { mutableStateOf(state.aiCloudModel) }
@@ -438,6 +545,27 @@ fun AiSettingsScreen(
             contentPadding = PaddingValues(AppTheme.SpacingMd),
             verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingMd),
         ) {
+            item {
+                AiModeOptionCard(
+                    selected = mode == AiEngineMode.BUILTIN_GEMINI,
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = stringResource(R.string.ai_mode_builtin_gemini),
+                    description = stringResource(R.string.ai_mode_builtin_gemini_desc),
+                    onClick = { mode = AiEngineMode.BUILTIN_GEMINI },
+                    tag = "ai_mode_builtin_gemini",
+                )
+            }
+            if (mode == AiEngineMode.BUILTIN_GEMINI) {
+                item {
+                    GeminiConfigCard(
+                        selectedModel = geminiModel,
+                        selectedEffort = geminiEffort,
+                        onSelectModel = { geminiModel = it },
+                        onSelectEffort = { geminiEffort = it },
+                        showPrivacyNote = true,
+                    )
+                }
+            }
             item {
                 AiModeOptionCard(
                     selected = mode == AiEngineMode.DETERMINISTIC,
@@ -554,6 +682,8 @@ fun AiSettingsScreen(
                     onClick = {
                         onSave(
                             mode,
+                            geminiModel,
+                            geminiEffort,
                             vendor,
                             endpoint,
                             model,
@@ -618,6 +748,82 @@ private fun AiModeOptionCard(
             }
         }
     }
+}
+
+@Composable
+private fun GeminiConfigCard(
+    selectedModel: GeminiModelOption,
+    selectedEffort: GeminiThinkingEffort,
+    onSelectModel: (GeminiModelOption) -> Unit,
+    onSelectEffort: (GeminiThinkingEffort) -> Unit,
+    showPrivacyNote: Boolean,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier = Modifier.padding(AppTheme.SpacingMd),
+            verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm),
+        ) {
+            Text(
+                text = stringResource(R.string.ai_gemini_model_label),
+                style = MaterialTheme.typography.labelLarge,
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm)) {
+                items(GeminiModelOption.entries) { option ->
+                    FilterChip(
+                        selected = selectedModel == option,
+                        onClick = { onSelectModel(option) },
+                        label = { Text(option.shortName) },
+                        modifier = Modifier.testTag("gemini_model_${option.name.lowercase()}"),
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.ai_gemini_effort_label),
+                style = MaterialTheme.typography.labelLarge,
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm)) {
+                items(GeminiThinkingEffort.entries) { effort ->
+                    FilterChip(
+                        selected = selectedEffort == effort,
+                        onClick = { onSelectEffort(effort) },
+                        label = { Text(effortLabel(effort)) },
+                        modifier = Modifier.testTag("gemini_effort_${effort.dbValue}"),
+                    )
+                }
+            }
+
+            if (showPrivacyNote) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.ai_gemini_privacy_note),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun effortLabel(effort: GeminiThinkingEffort): String = when (effort) {
+    GeminiThinkingEffort.LOW -> stringResource(R.string.ai_effort_low)
+    GeminiThinkingEffort.MEDIUM -> stringResource(R.string.ai_effort_medium)
+    GeminiThinkingEffort.HIGH -> stringResource(R.string.ai_effort_high)
 }
 
 private fun vendorLabel(vendor: CloudAiVendor): String = when (vendor) {

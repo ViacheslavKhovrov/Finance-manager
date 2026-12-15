@@ -418,6 +418,8 @@ object AppSettingKeys {
     const val LAST_FX_SYNC_AT = "last_fx_sync_at"
     const val BIOMETRIC_LOCK = "biometric_lock"
     const val AI_MODE = "ai_mode"
+    const val AI_GEMINI_MODEL = "ai_gemini_model"
+    const val AI_GEMINI_EFFORT = "ai_gemini_effort"
     const val AI_CLOUD_PROVIDER = "ai_cloud_provider"
     const val AI_CLOUD_ENDPOINT = "ai_cloud_endpoint"
     const val AI_CLOUD_MODEL = "ai_cloud_model"

@@ -57,6 +57,18 @@
     <string name="overview_upcoming_bills">Upcoming (14 days)</string>
     <string name="overview_no_upcoming">No upcoming bills in the next 14 days.</string>
     <string name="overview_no_accounts">Add your first account or load Kazakhstan demo data.</string>
+    <string name="period_day">Day</string>
+    <string name="period_week">Week</string>
+    <string name="period_month">Month</string>
+    <string name="period_year">Year</string>
+    <string name="period_all_time">All Time</string>
+    <string name="period_previous">Previous period</string>
+    <string name="period_next">Next period</string>
+    <string name="period_pick_day">Choose Day</string>
+    <string name="period_pick_week">Choose Week</string>
+    <string name="period_pick_month">Choose Month</string>
+    <string name="period_pick_year">Choose Year</string>
+    <string name="period_today">Today</string>
 
     <!-- Inbox -->
     <string name="inbox_title">Inbox Review</string>
@@ -208,9 +220,18 @@
     <string name="ai_chip_installments">My installment load</string>
     <string name="ai_chip_overspending">Where am I overspending?</string>
     <string name="ai_clear_chat">Clear chat</string>
+    <string name="ai_badge_gemini">Gemini</string>
     <string name="ai_badge_offline">Offline</string>
     <string name="ai_badge_on_device">On-Device</string>
     <string name="ai_settings_title">Assistant &amp; Privacy</string>
+    <string name="ai_mode_builtin_gemini">Built-in Gemini (No API Key)</string>
+    <string name="ai_mode_builtin_gemini_desc">Ready to use out of the box with no API key. Card numbers, IIN, phones, and raw notes are stripped locally before sending only category totals.</string>
+    <string name="ai_gemini_model_label">Gemini Model</string>
+    <string name="ai_gemini_effort_label">Thinking Effort</string>
+    <string name="ai_effort_low">Low</string>
+    <string name="ai_effort_medium">Medium</string>
+    <string name="ai_effort_high">High</string>
+    <string name="ai_gemini_privacy_note">Personal identifiers and raw notes are stripped on-device before every Gemini request.</string>
     <string name="ai_mode_offline">Built-in Private Insights (Offline)</string>
     <string name="ai_mode_offline_desc">Fast on-device analysis. Your data never leaves your phone.</string>
     <string name="ai_mode_nano">On-Device Smart Model</string>
