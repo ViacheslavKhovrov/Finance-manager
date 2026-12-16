@@ -1,6 +1,6 @@
-# MoneyManager (Android)
+# FinanceManager (Android)
 
-**MoneyManager** is a 100% free, local-first, privacy-first personal finance application for Android tailored for Kazakhstan banks (**Kaspi Bank**, **Freedom Bank**, **Halyk Bank**) and Cash, with complete **EN + RU** localization.
+**FinanceManager** is a 100% free, local-first, privacy-first personal finance application for Android tailored for Kazakhstan banks (**Kaspi Bank**, **Freedom Bank**, **Halyk Bank**) and Cash, with complete **EN + RU** localization.
 
 ## Product & Privacy Principles
 - **Local-First & Zero Accounts:** All financial data stays on-device in SQLite (WAL mode). No accounts, subscriptions, ads, or analytics telemetry.
