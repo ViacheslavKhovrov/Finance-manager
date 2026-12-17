@@ -213,4 +213,139 @@ class PaymentNotificationListenerTest {
         assertEquals(TransactionType.EXPENSE, parsedOwn!!.type)
         assertEquals(145_000L, parsedOwn.amountMinor)
     }
+
+    @Test
+    fun freedomCashbackNotificationIsRecordedAsIncomeInCashbackAccountAndOrderDebitsMainCard() = runTest {
+        // 1. Exact Freedom SuperApp cashback notification from user screenshot:
+        //    Title: "Кешбэк за покупку", Body: "+1 842 ₸ Arbuz.kz"
+        val cashbackParsed = PaymentNotificationListenerService.parseNotification(
+            packageName = "ffinbank.MyFreedom",
+            title = "Кешбэк за покупку",
+            body = "+1 842 ₸ Arbuz.kz. Доступно: 15 420 ₸",
+        )
+        assertNotNull(cashbackParsed)
+        assertEquals(BankProvider.FREEDOM, cashbackParsed!!.bankProvider)
+        assertEquals(TransactionType.INCOME, cashbackParsed.type)
+        assertTrue(cashbackParsed.isCashback)
+        assertEquals(184_200L, cashbackParsed.amountMinor)
+        assertEquals(CurrencyCode.KZT, cashbackParsed.currencyCode)
+        assertEquals("Arbuz.kz", cashbackParsed.merchant)
+
+        // 2. Exact Freedom SuperApp order debit notification from user screenshot:
+        //    Title: "Списана сумма за заказ Arbuz.kz", Body: "-7 368 ₸\nДоступно: 92 632 ₸\nСписано с SuperCard"
+        val orderParsed = PaymentNotificationListenerService.parseNotification(
+            packageName = "ffinbank.MyFreedom",
+            title = "Списана сумма за заказ Arbuz.kz",
+            body = "-7 368 ₸\nСписано с SuperCard\nДоступно: 92 632 ₸",
+        )
+        assertNotNull(orderParsed)
+        assertEquals(TransactionType.EXPENSE, orderParsed!!.type)
+        assertTrue(!orderParsed.isCashback)
+        assertEquals(736_800L, orderParsed.amountMinor)
+        assertEquals("Arbuz.kz", orderParsed.merchant)
+
+        // 3. Persist both when user already has "Кэшбэк" and "Freedom Tenge" accounts
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = AppContainer(context)
+        container.initializeDatabase()
+        val cashbackAcc = container.accountService.createAccount(
+            name = "Кэшбэк",
+            type = AccountType.DEBIT_CARD,
+            bankProvider = BankProvider.OTHER,
+            currencyCode = CurrencyCode.KZT,
+            openingBalanceMinor = 1_000_000L, // 10,000 ₸
+        )
+        val freedomCard = container.accountService.createAccount(
+            name = "Freedom Tenge",
+            type = AccountType.DEBIT_CARD,
+            bankProvider = BankProvider.FREEDOM,
+            currencyCode = CurrencyCode.KZT,
+            openingBalanceMinor = 10_000_000L, // 100,000 ₸
+        )
+
+        val nowMs = 1_766_000_000_000L
+        assertEquals(
+            NotificationCaptureOutcome.CAPTURED,
+            PaymentNotificationListenerService.persistCapturedPayment(
+                container = container,
+                parsed = cashbackParsed,
+                sourcePackage = "ffinbank.MyFreedom",
+                postTimeMs = nowMs,
+            ),
+        )
+        assertEquals(
+            NotificationCaptureOutcome.CAPTURED,
+            PaymentNotificationListenerService.persistCapturedPayment(
+                container = container,
+                parsed = orderParsed,
+                sourcePackage = "ffinbank.MyFreedom",
+                postTimeMs = nowMs,
+            ),
+        )
+
+        // Cashback account increased by +1,842 ₸ (10,000 -> 11,842 ₸)
+        assertEquals(
+            1_184_200L,
+            container.database.accountDao().getBalanceByAccountId(cashbackAcc.id)!!.currentBalanceMinor,
+        )
+        // Freedom Tenge decreased by -7,368 ₸ (100,000 -> 92,632 ₸)
+        assertEquals(
+            9_263_200L,
+            container.database.accountDao().getBalanceByAccountId(freedomCard.id)!!.currentBalanceMinor,
+        )
+
+        val txs = container.database.transactionDao().getBatchForBackup(50, 0)
+        val cbTx = txs.first { it.accountId == cashbackAcc.id }
+        assertEquals(TransactionType.INCOME.dbValue, cbTx.type)
+        assertEquals(SystemCategoryIds.CASHBACK, cbTx.categoryId)
+        assertEquals(184_200L, cbTx.amountMinor)
+
+        val orderTx = txs.first { it.accountId == freedomCard.id }
+        assertEquals(TransactionType.EXPENSE.dbValue, orderTx.type)
+        assertEquals(SystemCategoryIds.GROCERIES, orderTx.categoryId)
+        assertEquals(736_800L, orderTx.amountMinor)
+    }
+
+    @Test
+    fun cashbackNotificationAutoCreatesCashbackAccountWhenNoneExists() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = AppContainer(context)
+        container.initializeDatabase()
+        val freedomCard = container.accountService.createAccount(
+            name = "Freedom Tenge",
+            type = AccountType.DEBIT_CARD,
+            bankProvider = BankProvider.FREEDOM,
+            currencyCode = CurrencyCode.KZT,
+            openingBalanceMinor = 5_000_000L,
+        )
+
+        val cashbackParsed = PaymentNotificationListenerService.parseNotification(
+            packageName = "ffinbank.MyFreedom",
+            title = "Кешбэк за покупку",
+            body = "+1 842 ₸",
+        )!!
+        assertEquals(TransactionType.INCOME, cashbackParsed.type)
+        assertTrue(cashbackParsed.isCashback)
+
+        val outcome = PaymentNotificationListenerService.persistCapturedPayment(
+            container = container,
+            parsed = cashbackParsed,
+            sourcePackage = "ffinbank.MyFreedom",
+            postTimeMs = 1_766_000_120_000L,
+        )
+        assertEquals(NotificationCaptureOutcome.CAPTURED, outcome)
+
+        // Main card balance untouched
+        assertEquals(
+            5_000_000L,
+            container.database.accountDao().getBalanceByAccountId(freedomCard.id)!!.currentBalanceMinor,
+        )
+        // New cashback account created with +1,842 ₸ balance
+        val allAccounts = container.accountService.getAccountsWithBalances()
+        val createdCashback = allAccounts.firstOrNull {
+            PaymentNotificationListenerService.isCashbackAccountName(it.account.name)
+        }
+        assertNotNull(createdCashback)
+        assertEquals(184_200L, createdCashback!!.currentBalanceMinor)
+    }
 }
