@@ -344,8 +344,10 @@
     <!-- Wealth Categories & Asset Metadata -->
     <string name="accounts_net_worth_total">Net Worth</string>
     <string name="accounts_liquid_capital">Чистый капитал</string>
-    <string name="accounts_liquid_capital_hint">Карты, наличные и депозиты со снятием</string>
+    <string name="accounts_liquid_capital_hint">Карты, наличные, доступные депозиты, инвестиции и крипто</string>
     <string name="accounts_asset_loans_total">Кредиты и ипотека: %1$s</string>
+    <string name="accounts_debts_i_owe_total">Долги и рассрочки: -%1$s</string>
+    <string name="accounts_debts_owed_to_me_total">Мне должны: +%1$s</string>
     <string name="accounts_section_deposits">Депозиты</string>
     <string name="accounts_section_investments">Инвестиции</string>
     <string name="accounts_section_crypto">Криптовалюты</string>
@@ -362,6 +364,12 @@
     <string name="account_deposit_non_withdrawable_hint">Не считается в чистом капитале, входит в Net Worth</string>
     <string name="account_deposit_locked_badge">Без снятия</string>
     <string name="account_deposit_liquid_badge">Со снятием</string>
+    <string name="account_investment_illiquid">Неликвидная инвестиция</string>
+    <string name="account_investment_illiquid_hint">Нельзя быстро продать — не входит в чистый капитал, входит в Net Worth</string>
+    <string name="account_investment_illiquid_badge">Неликвид</string>
+    <string name="account_include_in_net_worth">Учитывать в Net Worth</string>
+    <string name="account_include_in_net_worth_hint">Включать этот счёт в расчёт Net Worth и чистого капитала</string>
+    <string name="account_excluded_net_worth_badge">Не в Net Worth</string>
     <string name="account_vehicle_has_loan">Есть автокредит</string>
     <string name="account_vehicle_loan_amount">Автокредит (%1$s)</string>
     <string name="account_vehicle_loan_term">Срок (мес.)</string>

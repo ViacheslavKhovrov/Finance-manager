@@ -146,12 +146,17 @@ class AnalyticsService(
         }.getOrDefault(emptyMap())
     }
 
-    private fun isLiquidAccount(type: AccountType, currencyCode: String, meta: AccountAssetMetadata?): Boolean {
-        if (currencyCode.uppercase(Locale.ROOT) in AccountType.CRYPTO_CURRENCIES) return false
+    private fun isLiquidAccount(type: AccountType, meta: AccountAssetMetadata?): Boolean {
         return when (type) {
-            AccountType.CASH, AccountType.DEBIT_CARD, AccountType.CREDIT_CARD -> true
-            AccountType.SAVINGS, AccountType.DEPOSIT -> meta?.isNonWithdrawable != true
-            AccountType.INVESTMENT, AccountType.CRYPTO, AccountType.REAL_ESTATE, AccountType.VEHICLE -> false
+            AccountType.CASH,
+            AccountType.DEBIT_CARD,
+            AccountType.CREDIT_CARD,
+            AccountType.CRYPTO -> true
+            AccountType.SAVINGS,
+            AccountType.DEPOSIT,
+            AccountType.INVESTMENT -> meta?.isNonWithdrawable != true
+            AccountType.REAL_ESTATE,
+            AccountType.VEHICLE -> false
         }
     }
 
@@ -201,7 +206,7 @@ class AnalyticsService(
         var liquid = 0L
         for (acc in accounts) {
             val accType = AccountType.fromDb(acc.type)
-            if (!isLiquidAccount(accType, acc.currencyCode, metadataMap[acc.id])) continue
+            if (!isLiquidAccount(accType, metadataMap[acc.id])) continue
             val bal = balances[acc.id]?.currentBalanceMinor ?: acc.openingBalanceMinor
             val converted = fxConverter.convert(bal, acc.currencyCode, base).convertedMinor
             liquid = Math.addExact(liquid, converted)
@@ -856,7 +861,7 @@ class AnalyticsService(
             val meta = metadataMap[acc.id]
             if (acc.includeInNetWorth == 1) {
                 accountsTotal = Math.addExact(accountsTotal, converted)
-                if (isLiquidAccount(accType, acc.currencyCode, meta)) {
+                if (isLiquidAccount(accType, meta)) {
                     liquidCapital = Math.addExact(liquidCapital, converted)
                 }
                 if ((accType == AccountType.REAL_ESTATE || accType == AccountType.VEHICLE) &&

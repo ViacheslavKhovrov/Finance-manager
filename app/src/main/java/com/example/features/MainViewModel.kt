@@ -181,6 +181,7 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private var chatHistoryLoaded = false
     private var categorizationJob: Job? = null
+    private var refreshAnalyticsJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -299,7 +300,8 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun refreshAnalytics() {
-        viewModelScope.launch(Dispatchers.IO) {
+        refreshAnalyticsJob?.cancel()
+        refreshAnalyticsJob = viewModelScope.launch(Dispatchers.IO) {
             val snap = container.analyticsService.buildFullSnapshot()
             val curState = _uiState.value
             val spendingSummary = container.analyticsService.computeSpendingSummary(
@@ -693,23 +695,23 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
         targetBalanceMinor: Long,
         recordInHistory: Boolean,
         newType: AccountType? = null,
+        includeInNetWorth: Boolean? = null,
         assetMetadata: AccountAssetMetadata? = null,
         note: String? = null,
         onDone: () -> Unit = {},
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                if (newType != null) {
-                    container.accountService.updateAccountType(accountId, newType)
-                }
-                val trimmed = newName.trim()
-                if (trimmed.isNotEmpty()) {
-                    container.accountService.renameAccount(accountId, trimmed)
-                }
-                container.accountService.setManualBalance(accountId, targetBalanceMinor, recordInHistory, note)
-                if (assetMetadata != null) {
-                    container.accountService.saveAssetMetadata(assetMetadata.copy(accountId = accountId))
-                }
+                container.accountService.updateAccountDetails(
+                    accountId = accountId,
+                    newName = newName,
+                    newType = newType,
+                    targetBalanceMinor = targetBalanceMinor,
+                    recordInHistory = recordInHistory,
+                    includeInNetWorth = includeInNetWorth,
+                    assetMetadata = assetMetadata,
+                    note = note,
+                )
                 refreshAnalytics()
             }.onSuccess {
                 withContext(Dispatchers.Main) { onDone() }

@@ -119,17 +119,12 @@ private enum class WealthSection {
 }
 
 private fun classifyWealthSection(item: AccountWithBalance): WealthSection {
-    val upperCurrency = item.account.currencyCode.uppercase(Locale.ROOT)
     return when (item.account.type) {
         AccountType.CASH, AccountType.DEBIT_CARD -> WealthSection.DEBIT_CASH
         AccountType.CREDIT_CARD -> WealthSection.CREDIT_CARDS
         AccountType.DEPOSIT, AccountType.SAVINGS -> WealthSection.DEPOSITS
         AccountType.CRYPTO -> WealthSection.CRYPTO
-        AccountType.INVESTMENT -> if (upperCurrency in AccountType.CRYPTO_CURRENCIES) {
-            WealthSection.CRYPTO
-        } else {
-            WealthSection.INVESTMENTS
-        }
+        AccountType.INVESTMENT -> WealthSection.INVESTMENTS
         AccountType.REAL_ESTATE -> WealthSection.REAL_ESTATE
         AccountType.VEHICLE -> WealthSection.VEHICLES
     }
@@ -166,6 +161,7 @@ fun AccountsScreen(
         newType: AccountType,
         targetMinor: Long,
         recordInHistory: Boolean,
+        includeInNetWorth: Boolean,
         assetMetadata: AccountAssetMetadata,
     ) -> Unit,
     onCreateInstallment: (title: String, totalMinor: Long, months: Int, accountId: String, currency: String) -> Unit,
@@ -203,6 +199,7 @@ fun AccountsScreen(
 
     fun sectionSubtotalMinor(list: List<AccountWithBalance>, subtractLoans: Boolean = false): Long {
         return list.sumOf { item ->
+            if (!item.account.includeInNetWorth) return@sumOf 0L
             val converted = convertedBalances[item.account.id]
                 ?: if (item.account.currencyCode.equals(baseCurrency, ignoreCase = true)) item.currentBalanceMinor else 0L
             val loan = if (subtractLoans) convertedLoans[item.account.id] ?: 0L else 0L
@@ -226,6 +223,8 @@ fun AccountsScreen(
                 netWorthMinor = state.analytics?.netWorthMinor ?: 0L,
                 liquidCapitalMinor = state.analytics?.liquidCapitalMinor ?: 0L,
                 assetLoansMinor = state.analytics?.assetLoansMinor ?: 0L,
+                debtsIOweMinor = state.analytics?.debtsIOweMinor ?: 0L,
+                debtsOwedToMeMinor = state.analytics?.debtsOwedToMeMinor ?: 0L,
                 currencyCode = baseCurrency,
                 masked = state.maskAmounts,
                 onToggleMask = onToggleMask,
@@ -553,8 +552,8 @@ fun AccountsScreen(
             account = acc,
             initialMetadata = state.accountAssetMetadata[acc.account.id],
             onDismiss = { selectedAccountForBalance = null },
-            onSave = { newName, newType, targetMinor, recordInHistory, assetMeta ->
-                onUpdateAccount(acc.account.id, newName, newType, targetMinor, recordInHistory, assetMeta)
+            onSave = { newName, newType, targetMinor, recordInHistory, includeInNetWorth, assetMeta ->
+                onUpdateAccount(acc.account.id, newName, newType, targetMinor, recordInHistory, includeInNetWorth, assetMeta)
                 selectedAccountForBalance = null
             },
         )
@@ -827,6 +826,47 @@ private fun AccountRowCard(
                 }
             }
 
+            // Excluded from Net Worth badge
+            if (!item.account.includeInNetWorth) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    Text(
+                        text = stringResource(R.string.account_excluded_net_worth_badge),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+
+            // Illiquid investment badge
+            if (section == WealthSection.INVESTMENTS && metadata?.isNonWithdrawable == true) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = AppTheme.warningColor().copy(alpha = 0.16f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = AppTheme.warningColor(),
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.account_investment_illiquid_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AppTheme.warningColor(),
+                        )
+                    }
+                }
+            }
+
             // Vehicle car loan / Real estate mortgage summary strip
             if ((section == WealthSection.VEHICLES || section == WealthSection.REAL_ESTATE) && hasActiveLoan && metadata != null) {
                 val loanAmtStr = MoneyFormatter.format(metadata.loanRemainingMinor, item.account.currencyCode, masked = masked)
@@ -936,6 +976,13 @@ private fun CreditCardRowCard(
                         Text(
                             text = "${stringResource(R.string.credit_due_day, cc.paymentDueDay)} • ${stringResource(R.string.credit_grace_days, cc.gracePeriodDays)}",
                             style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (!item.account.includeInNetWorth) {
+                        Text(
+                            text = stringResource(R.string.account_excluded_net_worth_badge),
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -1148,16 +1195,15 @@ private fun EditAccountSheet(
         newType: AccountType,
         targetMinor: Long,
         recordInHistory: Boolean,
+        includeInNetWorth: Boolean,
         assetMetadata: AccountAssetMetadata,
     ) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val exp = CurrencyCode.exponentFor(account.account.currencyCode)
-    val effectiveInitialType = remember(account.account.id) {
+    val effectiveInitialType = remember(account.account.id, account.account.type) {
         if (account.account.type == AccountType.SAVINGS) {
             AccountType.DEPOSIT
-        } else if (account.account.type == AccountType.INVESTMENT && account.account.currencyCode.uppercase(Locale.ROOT) in AccountType.CRYPTO_CURRENCIES) {
-            AccountType.CRYPTO
         } else {
             account.account.type
         }
@@ -1168,6 +1214,7 @@ private fun EditAccountSheet(
         mutableStateOf(MoneyFormatting.minorToMajor(account.currentBalanceMinor, exp).stripTrailingZeros().toPlainString())
     }
     var recordInHistory by remember { mutableStateOf(false) }
+    var includeInNetWorth by remember(account.account.id) { mutableStateOf(account.account.includeInNetWorth) }
 
     // Asset metadata fields
     var depositTermText by remember(account.account.id) {
@@ -1222,7 +1269,17 @@ private fun EditAccountSheet(
                 selectableAccountTypes.forEach { t ->
                     FilterChip(
                         selected = selectedType == t,
-                        onClick = { selectedType = t },
+                        onClick = {
+                            if (selectedType != t) {
+                                // Prevent deposit lock or investment illiquidity flag from silently carrying across different types
+                                if ((selectedType == AccountType.DEPOSIT || selectedType == AccountType.SAVINGS) && t == AccountType.INVESTMENT ||
+                                    selectedType == AccountType.INVESTMENT && (t == AccountType.DEPOSIT || t == AccountType.SAVINGS)
+                                ) {
+                                    isNonWithdrawable = false
+                                }
+                                selectedType = t
+                            }
+                        },
                         label = { Text(accountTypeLabel(t)) },
                         modifier = Modifier.testTag("edit_account_type_${t.dbValue}"),
                     )
@@ -1252,6 +1309,28 @@ private fun EditAccountSheet(
                 loanTermText = loanTermText,
                 onLoanTermChange = { loanTermText = it.filter(Char::isDigit).take(3) },
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = AppTheme.SpacingSm)) {
+                    Text(
+                        text = stringResource(R.string.account_include_in_net_worth),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Text(
+                        text = stringResource(R.string.account_include_in_net_worth_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = includeInNetWorth,
+                    onCheckedChange = { includeInNetWorth = it },
+                    modifier = Modifier.testTag("account_include_net_worth_switch"),
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1288,7 +1367,7 @@ private fun EditAccountSheet(
                             loanRemainingText = loanRemainingText,
                             loanTermText = loanTermText,
                         )
-                        onSave(accountName.trim(), selectedType, parsed, recordInHistory, meta)
+                        onSave(accountName.trim(), selectedType, parsed, recordInHistory, includeInNetWorth, meta)
                     }
                 },
                 enabled = accountName.isNotBlank() && parsed != null,
@@ -1318,6 +1397,10 @@ private fun buildAssetMetadata(
         AccountType.DEPOSIT, AccountType.SAVINGS -> AccountAssetMetadata(
             accountId = accountId,
             depositTermMonths = depositTermText.toIntOrNull()?.takeIf { it > 0 },
+            isNonWithdrawable = isNonWithdrawable,
+        )
+        AccountType.INVESTMENT -> AccountAssetMetadata(
+            accountId = accountId,
             isNonWithdrawable = isNonWithdrawable,
         )
         AccountType.VEHICLE, AccountType.REAL_ESTATE -> {
@@ -1384,6 +1467,31 @@ private fun AssetMetadataFields(
                     checked = isNonWithdrawable,
                     onCheckedChange = onNonWithdrawableChange,
                     modifier = Modifier.testTag("deposit_non_withdrawable_switch"),
+                )
+            }
+        }
+
+        AccountType.INVESTMENT -> {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = AppTheme.SpacingSm)) {
+                    Text(
+                        text = stringResource(R.string.account_investment_illiquid),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Text(
+                        text = stringResource(R.string.account_investment_illiquid_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = isNonWithdrawable,
+                    onCheckedChange = onNonWithdrawableChange,
+                    modifier = Modifier.testTag("investment_illiquid_switch"),
                 )
             }
         }
@@ -1959,11 +2067,14 @@ private fun AddSubscriptionSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccountsNetWorthHeroCard(
     netWorthMinor: Long,
     liquidCapitalMinor: Long,
     assetLoansMinor: Long,
+    debtsIOweMinor: Long,
+    debtsOwedToMeMinor: Long,
     currencyCode: String,
     masked: Boolean,
     onToggleMask: () -> Unit,
@@ -2039,19 +2150,54 @@ private fun AccountsNetWorthHeroCard(
                 )
             }
 
-            if (assetLoansMinor > 0L) {
+            if (assetLoansMinor > 0L || debtsIOweMinor > 0L || debtsOwedToMeMinor > 0L) {
                 Spacer(modifier = Modifier.height(AppTheme.SpacingSm))
-                val loansFormatted = MoneyFormatter.format(assetLoansMinor, currencyCode, masked = masked)
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color.Black.copy(alpha = 0.24f),
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(AppTheme.SpacingXs),
+                    verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingXs),
                 ) {
-                    Text(
-                        text = stringResource(R.string.accounts_asset_loans_total, loansFormatted),
-                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                        color = Color(0xFFFCA5A5),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
+                    if (assetLoansMinor > 0L) {
+                        val loansFormatted = MoneyFormatter.format(assetLoansMinor, currencyCode, masked = masked)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.Black.copy(alpha = 0.24f),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.accounts_asset_loans_total, loansFormatted),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                color = Color(0xFFFCA5A5),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    if (debtsIOweMinor > 0L) {
+                        val debtsFormatted = MoneyFormatter.format(debtsIOweMinor, currencyCode, masked = masked)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.Black.copy(alpha = 0.24f),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.accounts_debts_i_owe_total, debtsFormatted),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                color = Color(0xFFFCA5A5),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    if (debtsOwedToMeMinor > 0L) {
+                        val owedFormatted = MoneyFormatter.format(debtsOwedToMeMinor, currencyCode, masked = masked)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.Black.copy(alpha = 0.24f),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.accounts_debts_owed_to_me_total, owedFormatted),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                color = Color(0xFF86EFAC),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

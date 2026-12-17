@@ -52,7 +52,16 @@ class FxConverter(private val db: MoneyManagerDatabase? = null) {
 
         val latestByPair = latestRatesByPair(rates)
         val resolved = resolveRateMicros(from, to, latestByPair)
-            ?: return FxConversionResult(amountMinor, MICROS_SCALE_LONG, isInferred = true)
+            ?: return FxConversionResult(
+                convertedMinor = convertMinorAmount(
+                    amountMinor = amountMinor,
+                    rateMicros = MICROS_SCALE_LONG,
+                    fromExponent = fromExponent,
+                    toExponent = toExponent,
+                ),
+                rateMicros = MICROS_SCALE_LONG,
+                isInferred = true,
+            )
 
         val converted = convertMinorAmount(
             amountMinor = amountMinor,
@@ -109,6 +118,20 @@ class FxConverter(private val db: MoneyManagerDatabase? = null) {
             val leg2 = directOrInverse(pivot, to, latestByPair) ?: continue
             val combined = multiplyRates(leg1, leg2)
             if (combined > 0L) return combined to true
+        }
+
+        // 4. USD stablecoin parity fallback (USDT ~= USD when no explicit USDT rate exists)
+        if (from == CurrencyCode.USDT) {
+            if (to == CurrencyCode.USD) return MICROS_SCALE_LONG to true
+            resolveRateMicros(CurrencyCode.USD, to, latestByPair)?.let { (rate, _) ->
+                return rate to true
+            }
+        }
+        if (to == CurrencyCode.USDT) {
+            if (from == CurrencyCode.USD) return MICROS_SCALE_LONG to true
+            resolveRateMicros(from, CurrencyCode.USD, latestByPair)?.let { (rate, _) ->
+                return rate to true
+            }
         }
         return null
     }

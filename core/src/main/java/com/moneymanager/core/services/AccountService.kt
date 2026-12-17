@@ -150,9 +150,9 @@ class AccountService(
             if (type == AccountType.CREDIT_CARD && creditCardDetails != null) {
                 db.accountDao().upsertCreditCardDetails(creditCardDetails.copy(accountId = id).toEntity())
             }
-        }
-        if (assetMetadata != null) {
-            saveAssetMetadata(assetMetadata.copy(accountId = id))
+            if (assetMetadata != null) {
+                saveAssetMetadata(sanitizeAssetMetadata(type, assetMetadata.copy(accountId = id)))
+            }
         }
         return record
     }
@@ -171,12 +171,19 @@ class AccountService(
     }
 
     suspend fun updateAccountType(accountId: String, type: AccountType) {
-        db.accountDao().updateType(
-            accountId = accountId,
-            type = type.dbValue,
-            iconName = defaultIconForType(type),
-            updatedAt = DateFormatting.nowUtcIso(),
-        )
+        db.withTransaction {
+            val nowIso = DateFormatting.nowUtcIso()
+            db.accountDao().updateType(
+                accountId = accountId,
+                type = type.dbValue,
+                iconName = defaultIconForType(type),
+                updatedAt = nowIso,
+            )
+            val existingMeta = getAssetMetadataMap()[accountId]
+            if (existingMeta != null) {
+                saveAssetMetadata(sanitizeAssetMetadata(type, existingMeta))
+            }
+        }
     }
 
     suspend fun renameAccount(accountId: String, newName: String) {
@@ -193,6 +200,125 @@ class AccountService(
             updatedAt = DateFormatting.nowUtcIso(),
         )
         db.accountDao().update(updated.toEntity())
+    }
+
+    /**
+     * Atomically updates an account's name, type/section, include-in-net-worth flag,
+     * target balance, and asset metadata inside a single database transaction so moving
+     * an account across categories never leaves stale metadata or partial state.
+     */
+    suspend fun updateAccountDetails(
+        accountId: String,
+        newName: String? = null,
+        newType: AccountType? = null,
+        targetBalanceMinor: Long? = null,
+        recordInHistory: Boolean = false,
+        includeInNetWorth: Boolean? = null,
+        assetMetadata: AccountAssetMetadata? = null,
+        note: String? = null,
+    ) {
+        val nowIso = DateFormatting.nowUtcIso()
+        db.withTransaction {
+            val existingEntity = db.accountDao().getById(accountId)
+                ?: throw IllegalArgumentException("Account not found: $accountId")
+            val existing = existingEntity.toDomain()
+
+            val effectiveType = newType ?: existing.type
+            val effectiveName = newName?.trim()?.takeIf { it.isNotEmpty() } ?: existing.name
+            val inferredBank = inferBankProvider(effectiveName, effectiveType)
+            val colorHex = defaultColorForType(effectiveType, inferredBank)
+            val iconName = defaultIconForType(effectiveType)
+            val effectiveIncludeInNetWorth = includeInNetWorth ?: existing.includeInNetWorth
+
+            var updatedOpeningBalance = existing.openingBalanceMinor
+            if (targetBalanceMinor != null) {
+                val currentBalance = db.accountDao().getBalanceByAccountId(accountId)?.currentBalanceMinor
+                    ?: existing.openingBalanceMinor
+                val delta = Math.subtractExact(targetBalanceMinor, currentBalance)
+                if (delta != 0L) {
+                    if (!recordInHistory) {
+                        updatedOpeningBalance = Math.addExact(existing.openingBalanceMinor, delta)
+                    } else {
+                        val absDelta = kotlin.math.abs(delta)
+                        val baseCurrency = db.appSettingDao().getValue(AppSettingKeys.BASE_CURRENCY) ?: CurrencyCode.KZT
+                        val fx = fxConverter.convert(absDelta, existing.currencyCode, baseCurrency)
+                        val txType = if (delta > 0L) TransactionType.ADJUSTMENT_IN else TransactionType.ADJUSTMENT_OUT
+                        db.transactionDao().insert(
+                            TransactionEntity(
+                                id = UUID.randomUUID().toString(),
+                                type = txType.dbValue,
+                                status = TransactionStatus.POSTED.dbValue,
+                                accountId = accountId,
+                                amountMinor = absDelta,
+                                currencyCode = existing.currencyCode,
+                                baseCurrencyCode = baseCurrency,
+                                baseAmountMinor = fx.convertedMinor,
+                                fxRateMicros = fx.rateMicros,
+                                merchant = "Balance Adjustment",
+                                rawMerchant = "Balance Adjustment",
+                                note = note,
+                                occurredAt = nowIso,
+                                source = ImportSource.MANUAL.dbValue,
+                                createdAt = nowIso,
+                                updatedAt = nowIso,
+                            )
+                        )
+                    }
+                }
+            }
+
+            val updatedRecord = existing.copy(
+                name = effectiveName,
+                type = effectiveType,
+                bankProvider = inferredBank,
+                openingBalanceMinor = updatedOpeningBalance,
+                iconName = iconName,
+                colorHex = colorHex,
+                includeInNetWorth = effectiveIncludeInNetWorth,
+                updatedAt = nowIso,
+            )
+            db.accountDao().update(updatedRecord.toEntity())
+
+            val metadataToSave = when {
+                assetMetadata != null -> sanitizeAssetMetadata(effectiveType, assetMetadata.copy(accountId = accountId))
+                newType != null && newType != existing.type -> {
+                    val prev = getAssetMetadataMap()[accountId]
+                    prev?.let { sanitizeAssetMetadata(effectiveType, it) }
+                }
+                else -> null
+            }
+            if (metadataToSave != null) {
+                saveAssetMetadata(metadataToSave)
+            }
+        }
+    }
+
+    private fun sanitizeAssetMetadata(
+        type: AccountType,
+        metadata: AccountAssetMetadata,
+    ): AccountAssetMetadata = when (type) {
+        AccountType.DEPOSIT, AccountType.SAVINGS -> AccountAssetMetadata(
+            accountId = metadata.accountId,
+            depositTermMonths = metadata.depositTermMonths?.takeIf { it > 0 },
+            isNonWithdrawable = metadata.isNonWithdrawable,
+        )
+        AccountType.INVESTMENT -> AccountAssetMetadata(
+            accountId = metadata.accountId,
+            isNonWithdrawable = metadata.isNonWithdrawable,
+        )
+        AccountType.REAL_ESTATE, AccountType.VEHICLE -> {
+            val loan = metadata.loanRemainingMinor.coerceAtLeast(0L)
+            AccountAssetMetadata(
+                accountId = metadata.accountId,
+                hasLoan = metadata.hasLoan && loan > 0L,
+                loanRemainingMinor = if (metadata.hasLoan && loan > 0L) loan else 0L,
+                loanTermMonths = if (metadata.hasLoan && loan > 0L) metadata.loanTermMonths?.takeIf { it > 0 } else null,
+            )
+        }
+        AccountType.CASH,
+        AccountType.DEBIT_CARD,
+        AccountType.CREDIT_CARD,
+        AccountType.CRYPTO -> AccountAssetMetadata(accountId = metadata.accountId)
     }
 
     suspend fun archiveAccount(accountId: String, archived: Boolean = true) {

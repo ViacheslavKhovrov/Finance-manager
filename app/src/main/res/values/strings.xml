@@ -344,8 +344,10 @@
     <!-- Wealth Categories & Asset Metadata -->
     <string name="accounts_net_worth_total">Net Worth</string>
     <string name="accounts_liquid_capital">Liquid Capital</string>
-    <string name="accounts_liquid_capital_hint">Cards, cash &amp; withdrawable deposits</string>
+    <string name="accounts_liquid_capital_hint">Cards, cash, withdrawable deposits, investments &amp; crypto</string>
     <string name="accounts_asset_loans_total">Loans &amp; mortgages: %1$s</string>
+    <string name="accounts_debts_i_owe_total">Debts &amp; installments: -%1$s</string>
+    <string name="accounts_debts_owed_to_me_total">Owed to me: +%1$s</string>
     <string name="accounts_section_deposits">Deposits</string>
     <string name="accounts_section_investments">Investments</string>
     <string name="accounts_section_crypto">Crypto</string>
@@ -362,6 +364,12 @@
     <string name="account_deposit_non_withdrawable_hint">Excluded from Liquid Capital, counted in Net Worth</string>
     <string name="account_deposit_locked_badge">No withdrawal</string>
     <string name="account_deposit_liquid_badge">Withdrawable</string>
+    <string name="account_investment_illiquid">Illiquid investment</string>
+    <string name="account_investment_illiquid_hint">Cannot be quickly liquidated — excluded from Liquid Capital, counted in Net Worth</string>
+    <string name="account_investment_illiquid_badge">Illiquid</string>
+    <string name="account_include_in_net_worth">Include in Net Worth</string>
+    <string name="account_include_in_net_worth_hint">Count this account in Net Worth and Liquid Capital</string>
+    <string name="account_excluded_net_worth_badge">Excluded from Net Worth</string>
     <string name="account_vehicle_has_loan">Has car loan</string>
     <string name="account_vehicle_loan_amount">Car loan (%1$s)</string>
     <string name="account_vehicle_loan_term">Term (mo)</string>

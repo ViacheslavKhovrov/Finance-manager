@@ -69,6 +69,13 @@ object SeedData {
         ExchangeRateEntity(CurrencyCode.TRY, CurrencyCode.KZT, 14_500_000L, effectiveDate, RateSource.MANUAL.dbValue, nowIso),
         ExchangeRateEntity(CurrencyCode.AED, CurrencyCode.KZT, 136_100_000L, effectiveDate, RateSource.MANUAL.dbValue, nowIso),
         ExchangeRateEntity(CurrencyCode.CNY, CurrencyCode.KZT, 69_000_000L, effectiveDate, RateSource.MANUAL.dbValue, nowIso),
+        ExchangeRateEntity(CurrencyCode.GBP, CurrencyCode.KZT, 635_000_000L, effectiveDate, RateSource.MANUAL.dbValue, nowIso),
+        ExchangeRateEntity(CurrencyCode.JPY, CurrencyCode.KZT, 3_300_000L, effectiveDate, RateSource.MANUAL.dbValue, nowIso),
+        ExchangeRateEntity(CurrencyCode.THB, CurrencyCode.KZT, 14_800_000L, effectiveDate, RateSource.MANUAL.dbValue, nowIso),
+        // Baseline crypto USD pairs (triangulated against USD -> base currency)
+        ExchangeRateEntity(CurrencyCode.USDT, CurrencyCode.USD, 1_000_000L, effectiveDate, RateSource.MANUAL.dbValue, nowIso),
+        ExchangeRateEntity(CurrencyCode.BTC, CurrencyCode.USD, 95_000_000_000L, effectiveDate, RateSource.MANUAL.dbValue, nowIso),
+        ExchangeRateEntity(CurrencyCode.ETH, CurrencyCode.USD, 3_200_000_000L, effectiveDate, RateSource.MANUAL.dbValue, nowIso),
     )
 
     fun defaultSettings(nowIso: String = DateFormatting.nowUtcIso()): List<AppSettingEntity> = listOf(
@@ -88,12 +95,21 @@ object SeedData {
 
     suspend fun ensureSeeded(db: MoneyManagerDatabase) {
         val nowIso = DateFormatting.nowUtcIso()
-        db.currencyDao().upsertAll(CurrencyCode.defaultCurrencies.map { it.toEntity() })
+        val allCurrencies = CurrencyCode.defaultCurrencies + CurrencyCode.extraKnownCurrencies
+        db.currencyDao().upsertAll(allCurrencies.map { it.toEntity() })
         if (db.categoryDao().getAll().isEmpty()) {
             db.categoryDao().upsertAll(systemCategories(nowIso))
         }
-        if (db.exchangeRateDao().getAll().isEmpty()) {
-            db.exchangeRateDao().upsertAll(defaultExchangeRates(nowIso = nowIso))
+        val existingPairs = db.exchangeRateDao().getAll()
+            .map { it.baseCurrency.uppercase() to it.quoteCurrency.uppercase() }
+            .toSet()
+        val missingRates = defaultExchangeRates(nowIso = nowIso).filter { rate ->
+            val pair = rate.baseCurrency.uppercase() to rate.quoteCurrency.uppercase()
+            val reversePair = rate.quoteCurrency.uppercase() to rate.baseCurrency.uppercase()
+            pair !in existingPairs && reversePair !in existingPairs
+        }
+        if (missingRates.isNotEmpty()) {
+            db.exchangeRateDao().upsertAll(missingRates)
         }
         val existingKeys = db.appSettingDao().getAll().map { it.key }.toSet()
         val missingSettings = defaultSettings(nowIso).filter { it.key !in existingKeys }

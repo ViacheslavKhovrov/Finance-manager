@@ -90,7 +90,7 @@ class WealthAndReportsTest {
                 isNonWithdrawable = true,
             ),
         )
-        // 4. Investments: 3,000,000 KZT -> Net Worth ONLY
+        // 4. Liquid investments: 3,000,000 KZT -> Liquid + Net Worth
         accountService.createAccount(
             name = "Brokerage",
             type = AccountType.INVESTMENT,
@@ -98,7 +98,19 @@ class WealthAndReportsTest {
             currencyCode = CurrencyCode.KZT,
             openingBalanceMinor = 300_000_000L,
         )
-        // 5. Crypto: 1,000 USDT at 500 KZT/USDT = 500,000 KZT -> Net Worth ONLY
+        // 4b. Illiquid investment: 1,500,000 KZT -> Net Worth ONLY (NOT Liquid)
+        accountService.createAccount(
+            name = "Private Equity Lockup",
+            type = AccountType.INVESTMENT,
+            bankProvider = BankProvider.OTHER,
+            currencyCode = CurrencyCode.KZT,
+            openingBalanceMinor = 150_000_000L,
+            assetMetadata = AccountAssetMetadata(
+                accountId = "",
+                isNonWithdrawable = true,
+            ),
+        )
+        // 5. Crypto: 1,000 USDT at 500 KZT/USDT = 500,000 KZT -> Liquid + Net Worth
         accountService.createAccount(
             name = "Binance USDT",
             type = AccountType.CRYPTO,
@@ -116,7 +128,7 @@ class WealthAndReportsTest {
                 updatedAt = "2026-12-15T00:00:00Z",
             )
         )
-        // 6. Real estate: 40,000,000 KZT with 15,000,000 KZT mortgage -> +25,000,000 equity in Net Worth
+        // 6. Real estate: 40,000,000 KZT with 15,000,000 KZT mortgage -> +25,000,000 equity in Net Worth ONLY
         accountService.createAccount(
             name = "Apartment",
             type = AccountType.REAL_ESTATE,
@@ -130,7 +142,7 @@ class WealthAndReportsTest {
                 loanTermMonths = 120,
             ),
         )
-        // 7. Vehicle: 10,000,000 KZT with 3,000,000 KZT car loan -> +7,000,000 equity in Net Worth
+        // 7. Vehicle: 10,000,000 KZT with 3,000,000 KZT car loan -> +7,000,000 equity in Net Worth ONLY
         accountService.createAccount(
             name = "Crossover",
             type = AccountType.VEHICLE,
@@ -149,15 +161,151 @@ class WealthAndReportsTest {
             referenceDate = LocalDate.of(2026, 12, 15),
         )
 
-        // Liquid = 500,000 (debit) + 1,000,000 (withdrawable deposit) = 1,500,000 KZT = 150,000,000 minor
-        assertEquals(150_000_000L, snapshot.liquidCapitalMinor)
+        // Liquid = 500k (debit) + 1M (withdrawable deposit) + 3M (liquid investment) + 500k (crypto) = 5,000,000 KZT
+        assertEquals(500_000_000L, snapshot.liquidCapitalMinor)
+        assertEquals(snapshot.liquidCapitalMinor, analyticsService.computeLiquidCapital())
 
-        // Asset loans = 15,000,000 (mortgage) + 3,000,000 (car loan) = 18,000,000 KZT = 1,800,000,000 minor
+        // Asset loans = 15,000,000 (mortgage) + 3,000,000 (car loan) = 18,000,000 KZT
         assertEquals(1_800_000_000L, snapshot.assetLoansMinor)
 
-        // Total assets = 500k + 1M + 2M + 3M + 500k + 40M + 10M = 57,000,000 KZT = 5,700,000,000 minor
-        // Net Worth = 57,000,000 - 18,000,000 = 39,000,000 KZT = 3,900,000,000 minor
-        assertEquals(3_900_000_000L, snapshot.netWorthMinor)
+        // Total assets = 500k + 1M + 2M + 3M + 1.5M + 500k + 40M + 10M = 58,500,000 KZT
+        // Net Worth = 58,500,000 - 18,000,000 = 40,500,000 KZT = 4,050,000,000 minor
+        assertEquals(4_050_000_000L, snapshot.netWorthMinor)
+        assertEquals(snapshot.netWorthMinor, analyticsService.computeNetWorth())
+    }
+
+    @Test
+    fun movingAccountAcrossCategoriesPreservesBalanceCleansMetadataAndUpdatesCapital() = runTest {
+        val acc = accountService.createAccount(
+            name = "Main Card",
+            type = AccountType.DEBIT_CARD,
+            bankProvider = BankProvider.KASPI,
+            currencyCode = CurrencyCode.KZT,
+            openingBalanceMinor = 100_000_000L, // 1,000,000 KZT
+        )
+        txService.createTransaction(
+            CreateTransactionRequest(
+                type = TransactionType.EXPENSE,
+                accountId = acc.id,
+                categoryId = SystemCategoryIds.GROCERIES,
+                amountMinor = 10_000_000L, // -100,000 KZT -> current balance 900,000 KZT
+                currencyCode = CurrencyCode.KZT,
+                occurredAtIso = "2026-12-10T10:00:00Z",
+            )
+        )
+
+        // Initial: Debit Card = 900k in both Net Worth & Liquid Capital
+        var snap = analyticsService.buildFullSnapshot(LocalDate.of(2026, 12, 15))
+        assertEquals(90_000_000L, snap.netWorthMinor)
+        assertEquals(90_000_000L, snap.liquidCapitalMinor)
+
+        // 1. Move to Non-Withdrawable Deposit (keeping balance 900k)
+        accountService.updateAccountDetails(
+            accountId = acc.id,
+            newName = "Locked Deposit",
+            newType = AccountType.DEPOSIT,
+            targetBalanceMinor = 90_000_000L,
+            assetMetadata = AccountAssetMetadata(
+                accountId = acc.id,
+                depositTermMonths = 12,
+                isNonWithdrawable = true,
+            ),
+        )
+        snap = analyticsService.buildFullSnapshot(LocalDate.of(2026, 12, 15))
+        assertEquals(90_000_000L, accountService.getAccountWithBalance(acc.id)!!.currentBalanceMinor)
+        assertEquals(90_000_000L, snap.netWorthMinor)
+        assertEquals(0L, snap.liquidCapitalMinor)
+
+        // 2. Move to Liquid Investment (deposit metadata cleaned, liquid restored)
+        accountService.updateAccountDetails(
+            accountId = acc.id,
+            newName = "Freedom Broker",
+            newType = AccountType.INVESTMENT,
+            targetBalanceMinor = 90_000_000L,
+            assetMetadata = AccountAssetMetadata(
+                accountId = acc.id,
+                isNonWithdrawable = false,
+            ),
+        )
+        snap = analyticsService.buildFullSnapshot(LocalDate.of(2026, 12, 15))
+        assertEquals(90_000_000L, accountService.getAccountWithBalance(acc.id)!!.currentBalanceMinor)
+        assertEquals(90_000_000L, snap.netWorthMinor)
+        assertEquals(90_000_000L, snap.liquidCapitalMinor)
+        assertEquals(null, accountService.getAssetMetadataMap()[acc.id])
+
+        // 3. Move to Real Estate with 400k mortgage -> Net Worth = 500k, Liquid = 0
+        accountService.updateAccountDetails(
+            accountId = acc.id,
+            newName = "Studio",
+            newType = AccountType.REAL_ESTATE,
+            targetBalanceMinor = 90_000_000L,
+            assetMetadata = AccountAssetMetadata(
+                accountId = acc.id,
+                hasLoan = true,
+                loanRemainingMinor = 40_000_000L,
+                loanTermMonths = 60,
+            ),
+        )
+        snap = analyticsService.buildFullSnapshot(LocalDate.of(2026, 12, 15))
+        assertEquals(50_000_000L, snap.netWorthMinor)
+        assertEquals(40_000_000L, snap.assetLoansMinor)
+        assertEquals(0L, snap.liquidCapitalMinor)
+
+        // 4. Move back to Debit Card -> mortgage metadata cleared automatically, both back to 900k
+        accountService.updateAccountDetails(
+            accountId = acc.id,
+            newName = "Main Card",
+            newType = AccountType.DEBIT_CARD,
+            targetBalanceMinor = 90_000_000L,
+        )
+        snap = analyticsService.buildFullSnapshot(LocalDate.of(2026, 12, 15))
+        assertEquals(90_000_000L, accountService.getAccountWithBalance(acc.id)!!.currentBalanceMinor)
+        assertEquals(90_000_000L, snap.netWorthMinor)
+        assertEquals(0L, snap.assetLoansMinor)
+        assertEquals(90_000_000L, snap.liquidCapitalMinor)
+        assertEquals(null, accountService.getAssetMetadataMap()[acc.id])
+
+        // 5. Toggle includeInNetWorth = false -> excluded from both Net Worth and Liquid Capital
+        accountService.updateAccountDetails(
+            accountId = acc.id,
+            includeInNetWorth = false,
+        )
+        snap = analyticsService.buildFullSnapshot(LocalDate.of(2026, 12, 15))
+        assertEquals(0L, snap.netWorthMinor)
+        assertEquals(0L, snap.liquidCapitalMinor)
+
+        // 6. Toggle includeInNetWorth = true -> restored to both
+        accountService.updateAccountDetails(
+            accountId = acc.id,
+            includeInNetWorth = true,
+        )
+        snap = analyticsService.buildFullSnapshot(LocalDate.of(2026, 12, 15))
+        assertEquals(90_000_000L, snap.netWorthMinor)
+        assertEquals(90_000_000L, snap.liquidCapitalMinor)
+    }
+
+    @Test
+    fun cryptoAccountsConvertViaSeededUsdTriangulationWithoutDirectKztRate() = runTest {
+        // SeedData seeds USD->KZT (500), USDT->USD (1), BTC->USD (95,000)
+        accountService.createAccount(
+            name = "USDT Wallet",
+            type = AccountType.CRYPTO,
+            bankProvider = BankProvider.NONE,
+            currencyCode = CurrencyCode.USDT,
+            openingBalanceMinor = 100_000L, // 1,000.00 USDT -> 500,000 KZT
+        )
+        accountService.createAccount(
+            name = "Bitcoin",
+            type = AccountType.CRYPTO,
+            bankProvider = BankProvider.NONE,
+            currencyCode = CurrencyCode.BTC,
+            openingBalanceMinor = 10_000_000L, // 0.10000000 BTC -> 9,500 USD -> 4,750,000 KZT
+        )
+
+        val snap = analyticsService.buildFullSnapshot(LocalDate.of(2026, 12, 15))
+        // Expected: 500,000 + 4,750,000 = 5,250,000 KZT = 525,000,000 minor
+        assertEquals(525_000_000L, snap.netWorthMinor)
+        assertEquals(525_000_000L, snap.liquidCapitalMinor)
     }
 
     @Test

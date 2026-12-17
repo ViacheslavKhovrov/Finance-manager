@@ -76,7 +76,7 @@ class DatabaseAndServicesTest {
     @Test
     fun seedDataPopulatesCurrenciesAnd17SystemCategories() = runTest {
         val currencies = db.currencyDao().getAll()
-        assertEquals(7, currencies.size)
+        assertEquals(CurrencyCode.defaultCurrencies.size + CurrencyCode.extraKnownCurrencies.size, currencies.size)
         val categories = db.categoryDao().getAll()
         assertEquals(17, categories.size)
         assertEquals(12, categories.count { it.kind == "expense" })

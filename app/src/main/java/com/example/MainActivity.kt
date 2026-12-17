@@ -557,13 +557,14 @@ private fun MoneyManagerAppShell(
                             assetMetadata = assetMeta,
                         )
                     },
-                    onUpdateAccount = { accId, newName, newType, target, recordInHistory, assetMeta ->
+                    onUpdateAccount = { accId, newName, newType, target, recordInHistory, includeInNetWorth, assetMeta ->
                         viewModel.updateAccountNameAndBalance(
                             accountId = accId,
                             newName = newName,
                             targetBalanceMinor = target,
                             recordInHistory = recordInHistory,
                             newType = newType,
+                            includeInNetWorth = includeInNetWorth,
                             assetMetadata = assetMeta,
                         )
                     },
