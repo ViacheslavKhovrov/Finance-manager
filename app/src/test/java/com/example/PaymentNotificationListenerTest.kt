@@ -348,4 +348,350 @@ class PaymentNotificationListenerTest {
         assertNotNull(createdCashback)
         assertEquals(184_200L, createdCashback!!.currentBalanceMinor)
     }
+
+    @Test
+    fun googlePayAndFreedomBankPushDeduplicateAcrossMinuteBoundaryAndPreserveBackToBackTaps() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = AppContainer(context)
+        container.initializeDatabase()
+        val freedomCard = container.accountService.createAccount(
+            name = "Freedom Tenge",
+            type = AccountType.DEBIT_CARD,
+            bankProvider = BankProvider.FREEDOM,
+            currencyCode = CurrencyCode.KZT,
+            openingBalanceMinor = 5_000_000L, // 50,000 ₸
+            lastFourDigits = "4831",
+        )
+
+        // Exact Screenshot 2 pair: Google Wallet + Freedom SuperApp across a minute boundary (59s -> 02s)
+        val walletPush = PaymentNotificationListenerService.parseNotification(
+            packageName = "com.google.android.apps.walletnfcrel",
+            title = "IP LI I.A.",
+            body = "950,00 ₸ с карты Freedom World ••4831",
+        )
+        assertNotNull(walletPush)
+        assertEquals(BankProvider.FREEDOM, walletPush!!.bankProvider)
+        assertEquals(TransactionType.EXPENSE, walletPush.type)
+        assertEquals(95_000L, walletPush.amountMinor)
+        assertEquals("IP LI I.A", walletPush.merchant) // Must NOT be "World"!
+        assertEquals("4831", walletPush.cardLastFour)
+        assertTrue(walletPush.isWalletSource)
+
+        val freedomPush = PaymentNotificationListenerService.parseNotification(
+            packageName = "ffinbank.MyFreedom",
+            title = "Покупка Ip li i.a.",
+            body = "-950 ₸\nДоступно 47 810,47 ₸\nСписано с SuperCard **4831",
+        )
+        assertNotNull(freedomPush)
+        assertEquals(TransactionType.EXPENSE, freedomPush!!.type)
+        assertEquals(95_000L, freedomPush.amountMinor)
+        assertEquals("Ip li i.a", freedomPush.merchant)
+        assertTrue(!freedomPush.isWalletSource)
+
+        val baseMs = 1_766_059_979_000L // :59s of a minute
+        assertEquals(
+            NotificationCaptureOutcome.CAPTURED,
+            PaymentNotificationListenerService.persistCapturedPayment(
+                container = container,
+                parsed = walletPush,
+                sourcePackage = "com.google.android.apps.walletnfcrel",
+                postTimeMs = baseMs,
+            ),
+        )
+        assertEquals(
+            NotificationCaptureOutcome.DUPLICATE,
+            PaymentNotificationListenerService.persistCapturedPayment(
+                container = container,
+                parsed = freedomPush,
+                sourcePackage = "ffinbank.MyFreedom",
+                postTimeMs = baseMs + 3_000L, // crosses into next minute (:02s)!
+            ),
+        )
+
+        // Balance reduced ONLY ONCE by 950 ₸ (50,000 -> 49,050 ₸)
+        assertEquals(
+            4_905_000L,
+            container.database.accountDao().getBalanceByAccountId(freedomCard.id)!!.currentBalanceMinor,
+        )
+
+        // Two genuine consecutive identical Google Pay bus rides (120 ₸) 25s apart (4 pushes -> 2 txs!)
+        val tapWallet = PaymentNotificationListenerService.parseNotification(
+            packageName = "com.google.android.apps.walletnfcrel",
+            title = "ONAY BUS",
+            body = "120,00 ₸ с карты Freedom World ••4831",
+        )!!
+        val tapBank = PaymentNotificationListenerService.parseNotification(
+            packageName = "ffinbank.MyFreedom",
+            title = "Покупка Onay",
+            body = "-120 ₸\nСписано с SuperCard **4831",
+        )!!
+
+        val busT1 = baseMs + 600_000L
+        assertEquals(
+            NotificationCaptureOutcome.CAPTURED,
+            PaymentNotificationListenerService.persistCapturedPayment(container, tapWallet, "com.google.android.apps.walletnfcrel", busT1),
+        )
+        assertEquals(
+            NotificationCaptureOutcome.DUPLICATE,
+            PaymentNotificationListenerService.persistCapturedPayment(container, tapBank, "ffinbank.MyFreedom", busT1 + 2_000L),
+        )
+        // Second ride 25 seconds later: Wallet + Bank pair up into a 2nd distinct transaction
+        val busT2 = busT1 + 25_000L
+        assertEquals(
+            NotificationCaptureOutcome.CAPTURED,
+            PaymentNotificationListenerService.persistCapturedPayment(container, tapWallet, "com.google.android.apps.walletnfcrel", busT2),
+        )
+        assertEquals(
+            NotificationCaptureOutcome.DUPLICATE,
+            PaymentNotificationListenerService.persistCapturedPayment(container, tapBank, "ffinbank.MyFreedom", busT2 + 2_000L),
+        )
+
+        // Total transactions = 1 (950 ₸) + 2 (120 ₸ each) = 3; balance = 50,000 - 950 - 240 = 48,810 ₸
+        assertEquals(3, container.database.transactionDao().getBatchForBackup(50, 0).size)
+        assertEquals(
+            4_881_000L,
+            container.database.accountDao().getBalanceByAccountId(freedomCard.id)!!.currentBalanceMinor,
+        )
+    }
+
+    @Test
+    fun orderRefundAndCashbackReversalRouteToMainCardAndCashbackAccountWithExactMath() = runTest {
+        // Test all cashback reversal text phrasings
+        val revVariants = listOf(
+            "Возврат кешбэка" to "-27,50 ₸ Arbuz.kz",
+            "Отмена кешбэка" to "27,50 ₸ Arbuz.kz",
+            "Кешбэк за покупку" to "-27,50 ₸ Arbuz.kz",
+            "Корректировка кешбэка" to "-27,50 ₸ Arbuz.kz",
+            "Freedom Bank" to "Кешбэк отменён -27,50 ₸ Arbuz.kz",
+        )
+        for ((title, body) in revVariants) {
+            val parsed = PaymentNotificationListenerService.parseNotification("ffinbank.MyFreedom", title, body)
+            assertNotNull("Expected parsed reversal for $title / $body", parsed)
+            assertEquals("Expected EXPENSE for $title / $body", TransactionType.EXPENSE, parsed!!.type)
+            assertTrue("Expected isCashbackReversal for $title / $body", parsed.isCashbackReversal)
+            assertTrue("Expected routesToCashbackAccount for $title / $body", parsed.routesToCashbackAccount)
+            assertEquals(2_750L, parsed.amountMinor)
+        }
+
+        // Full Arbuz.kz order lifecycle:
+        // 1) Order -7,368 ₸ on Freedom Tenge
+        // 2) Cashback +1,842 ₸ on Freedom Кешбэк
+        // 3) Order adjustment refund +110 ₸ on Freedom Tenge
+        // 4) Cashback reversal -27.50 ₸ on Freedom Кешбэк
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = AppContainer(context)
+        container.initializeDatabase()
+        val freedomCard = container.accountService.createAccount(
+            name = "Freedom Tenge",
+            type = AccountType.DEBIT_CARD,
+            bankProvider = BankProvider.FREEDOM,
+            currencyCode = CurrencyCode.KZT,
+            openingBalanceMinor = 10_000_000L, // 100,000 ₸
+        )
+        val cashbackAcc = container.accountService.createAccount(
+            name = "Freedom Кешбэк",
+            type = AccountType.DEBIT_CARD,
+            bankProvider = BankProvider.FREEDOM,
+            currencyCode = CurrencyCode.KZT,
+            openingBalanceMinor = 0L,
+        )
+
+        val t0 = 1_766_100_000_000L
+        val order = PaymentNotificationListenerService.parseNotification(
+            "ffinbank.MyFreedom",
+            "Списана сумма за заказ Arbuz.kz",
+            "-7 368 ₸\nСписано с SuperCard",
+        )!!
+        val cashback = PaymentNotificationListenerService.parseNotification(
+            "ffinbank.MyFreedom",
+            "Кешбэк за покупку",
+            "+1 842 ₸ Arbuz.kz",
+        )!!
+        val refund = PaymentNotificationListenerService.parseNotification(
+            "ffinbank.MyFreedom",
+            "Возврат покупки Arbuz.kz",
+            "+110 ₸",
+        )!!
+        val cashbackRev = PaymentNotificationListenerService.parseNotification(
+            "ffinbank.MyFreedom",
+            "Возврат кешбэка",
+            "-27,50 ₸ Arbuz.kz",
+        )!!
+
+        assertEquals(TransactionType.INCOME, refund.type)
+        assertTrue(!refund.routesToCashbackAccount)
+
+        PaymentNotificationListenerService.persistCapturedPayment(container, order, "ffinbank.MyFreedom", t0)
+        PaymentNotificationListenerService.persistCapturedPayment(container, cashback, "ffinbank.MyFreedom", t0 + 1_000L)
+        PaymentNotificationListenerService.persistCapturedPayment(container, refund, "ffinbank.MyFreedom", t0 + 3_600_000L)
+        PaymentNotificationListenerService.persistCapturedPayment(container, cashbackRev, "ffinbank.MyFreedom", t0 + 3_601_000L)
+
+        // Freedom Tenge: 100,000 - 7,368 + 110 = 92,742 ₸
+        assertEquals(
+            9_274_200L,
+            container.database.accountDao().getBalanceByAccountId(freedomCard.id)!!.currentBalanceMinor,
+        )
+        // Freedom Кешбэк: 0 + 1,842 - 27.50 = 1,814.50 ₸ (= exact 25% of 7,258 ₸!)
+        assertEquals(
+            181_450L,
+            container.database.accountDao().getBalanceByAccountId(cashbackAcc.id)!!.currentBalanceMinor,
+        )
+    }
+
+    @Test
+    fun rejectsPromoCashbackLimitsRemindersAndConvertsForeignCurrencyForKztCard() = runTest {
+        // Promo cashback, limits, reminders, failed payments must be ignored
+        assertNull(
+            PaymentNotificationListenerService.parseNotification(
+                "ffinbank.MyFreedom",
+                "Freedom Bank",
+                "Повышенный кешбэк до 10 000 ₸ при покупке от 50 000 ₸",
+            ),
+        )
+        assertNull(
+            PaymentNotificationListenerService.parseNotification(
+                "ffinbank.MyFreedom",
+                "Freedom Bank",
+                "Установлен лимит на интернет-оплаты: 500 000 ₸",
+            ),
+        )
+        assertNull(
+            PaymentNotificationListenerService.parseNotification(
+                "kz.kaspi.mobile",
+                "Kaspi.kz",
+                "Напоминание о платеже 45 000 ₸ к оплате до 25 декабря",
+            ),
+        )
+        assertNull(
+            PaymentNotificationListenerService.parseNotification(
+                "ffinbank.MyFreedom",
+                "Freedom Bank",
+                "Платёж не прошёл: 12 000 ₸ Steam",
+            ),
+        )
+
+        // Foreign currency purchase ($10 USD) on KZT-only card converts to KZT (5,000 ₸ at seeded 500 KZT/USD)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = AppContainer(context)
+        container.initializeDatabase()
+        val kztCard = container.accountService.createAccount(
+            name = "Freedom Tenge",
+            type = AccountType.DEBIT_CARD,
+            bankProvider = BankProvider.FREEDOM,
+            currencyCode = CurrencyCode.KZT,
+            openingBalanceMinor = 2_000_000L, // 20,000 ₸
+        )
+        val usdPurchase = PaymentNotificationListenerService.parseNotification(
+            "ffinbank.MyFreedom",
+            "Freedom Bank",
+            "Покупка $10.00 Steam",
+        )!!
+        assertEquals(CurrencyCode.USD, usdPurchase.currencyCode)
+        assertEquals(1_000L, usdPurchase.amountMinor)
+
+        assertEquals(
+            NotificationCaptureOutcome.CAPTURED,
+            PaymentNotificationListenerService.persistCapturedPayment(
+                container = container,
+                parsed = usdPurchase,
+                sourcePackage = "ffinbank.MyFreedom",
+                postTimeMs = 1_766_200_000_000L,
+            ),
+        )
+        // Balance must be 20,000 - 5,000 = 15,000 ₸ (NOT 19,990 ₸!)
+        assertEquals(
+            1_500_000L,
+            container.database.accountDao().getBalanceByAccountId(kztCard.id)!!.currentBalanceMinor,
+        )
+    }
+
+    @Test
+    fun inboxCategorizationClearsPendingStatusAndConvertToTransferUpdatesBothAccounts() = runTest {
+        // Verify Gemini 4 Helium model option is registered and round-trips cleanly
+        assertEquals(
+            com.moneymanager.core.ai.GeminiModelOption.HELIUM,
+            com.moneymanager.core.ai.GeminiModelOption.fromDb("gemini-4-helium"),
+        )
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = AppContainer(context)
+        container.initializeDatabase()
+
+        val freedom = container.accountService.createAccount(
+            name = "Freedom Tenge",
+            type = AccountType.DEBIT_CARD,
+            bankProvider = BankProvider.FREEDOM,
+            currencyCode = CurrencyCode.KZT,
+            openingBalanceMinor = 10_000_000L, // 100,000 ₸
+        )
+        val kaspi = container.accountService.createAccount(
+            name = "Kaspi Gold",
+            type = AccountType.DEBIT_CARD,
+            bankProvider = BankProvider.KASPI,
+            currencyCode = CurrencyCode.KZT,
+            openingBalanceMinor = 5_000_000L, // 50,000 ₸
+        )
+
+        // 1) Unknown merchant enters Inbox (PENDING_REVIEW) -> bulkAssignCategory must clear it to POSTED!
+        val unknownPush = PaymentNotificationListenerService.parseNotification(
+            "ffinbank.MyFreedom",
+            "Покупка IP UNKNOWN SHOP",
+            "-2 500 ₸",
+        )!!
+        PaymentNotificationListenerService.persistCapturedPayment(
+            container = container,
+            parsed = unknownPush,
+            sourcePackage = "ffinbank.MyFreedom",
+            postTimeMs = 1_766_300_000_000L,
+        )
+        val pendingBefore = container.database.transactionDao().getUncategorized()
+        assertEquals(1, pendingBefore.size)
+        assertEquals("pending_review", pendingBefore.first().status)
+
+        container.database.transactionDao().bulkAssignCategory(
+            ids = listOf(pendingBefore.first().id),
+            categoryId = "cat_shopping",
+            updatedAt = com.moneymanager.core.domain.DateFormatting.nowUtcIso(),
+        )
+        val afterCat = container.database.transactionDao().getById(pendingBefore.first().id)!!
+        assertEquals("cat_shopping", afterCat.categoryId)
+        assertEquals("posted", afterCat.status)
+        assertEquals(0, container.database.transactionDao().getUncategorized().size)
+
+        // 2) Inter-account transfer misclassified as EXPENSE in Inbox -> convertToTransfer updates BOTH balances!
+        val misclassifiedTransfer = PaymentNotificationListenerService.parseNotification(
+            "ffinbank.MyFreedom",
+            "Перевод клиенту Kaspi Self",
+            "-15 000 ₸",
+        )!!
+        PaymentNotificationListenerService.persistCapturedPayment(
+            container = container,
+            parsed = misclassifiedTransfer,
+            sourcePackage = "ffinbank.MyFreedom",
+            postTimeMs = 1_766_300_120_000L,
+        )
+        val pendingTransfer = container.database.transactionDao().getUncategorized().first()
+        val converted = container.transactionService.convertToTransfer(
+            transactionId = pendingTransfer.id,
+            fromAccountId = freedom.id,
+            toAccountId = kaspi.id,
+            merchantName = "На Kaspi",
+        )
+        assertEquals(TransactionType.TRANSFER, converted.type)
+        assertEquals(com.moneymanager.core.domain.TransactionStatus.POSTED, converted.status)
+        assertEquals(freedom.id, converted.accountId)
+        assertEquals(kaspi.id, converted.counterAccountId)
+        assertNull(converted.categoryId)
+
+        // Freedom: 100,000 - 2,500 (shop) - 15,000 (transfer) = 82,500 ₸
+        assertEquals(
+            8_250_000L,
+            container.database.accountDao().getBalanceByAccountId(freedom.id)!!.currentBalanceMinor,
+        )
+        // Kaspi: 50,000 + 15,000 (transfer) = 65,000 ₸
+        assertEquals(
+            6_500_000L,
+            container.database.accountDao().getBalanceByAccountId(kaspi.id)!!.currentBalanceMinor,
+        )
+    }
 }

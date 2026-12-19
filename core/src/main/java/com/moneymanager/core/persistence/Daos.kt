@@ -386,6 +386,26 @@ interface TransactionDao {
         windowEndIso: String,
     ): List<TransactionEntity>
 
+    @Query(
+        """
+        SELECT * FROM transactions
+        WHERE source = 'notification_capture'
+          AND type = :type
+          AND amount_minor = :amountMinor
+          AND currency_code = :currencyCode
+          AND occurred_at >= :windowStartIso
+          AND occurred_at <= :windowEndIso
+        ORDER BY occurred_at DESC
+        """
+    )
+    suspend fun findRecentCapturedNotifications(
+        type: String,
+        amountMinor: Long,
+        currencyCode: String,
+        windowStartIso: String,
+        windowEndIso: String,
+    ): List<TransactionEntity>
+
     @Query("SELECT * FROM transactions ORDER BY occurred_at DESC LIMIT :limit OFFSET :offset")
     suspend fun getBatchForBackup(limit: Int, offset: Int): List<TransactionEntity>
 
@@ -429,11 +449,21 @@ interface TransactionDao {
     @Query(
         """
         UPDATE transactions
-        SET category_id = :categoryId, updated_at = :updatedAt
+        SET category_id = :categoryId, status = 'posted', updated_at = :updatedAt
         WHERE id IN (:ids)
         """
     )
     suspend fun bulkAssignCategory(ids: List<String>, categoryId: String, updatedAt: String): Int
+
+    @Query(
+        """
+        UPDATE transactions
+        SET status = 'posted', updated_at = :updatedAt
+        WHERE status = 'pending_review'
+          AND category_id IS NOT NULL
+        """
+    )
+    suspend fun promoteCategorizedPendingToPosted(updatedAt: String): Int
 
     @Query("DELETE FROM transactions WHERE id = :id")
     suspend fun deleteById(id: String)

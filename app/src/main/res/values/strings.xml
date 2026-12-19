@@ -76,11 +76,17 @@
     <string name="inbox_approve">Approve</string>
     <string name="inbox_learn_rule">Remember rule for future</string>
     <string name="inbox_select_category">Select Category</string>
+    <string name="inbox_swipe_delete_hint">Swipe left/right or tap ✕ to remove wrong entries</string>
+    <string name="inbox_remove_item">Remove from Inbox</string>
+    <string name="inbox_mode_operation">Operation</string>
+    <string name="inbox_mode_transfer">Transfer</string>
+    <string name="inbox_save_transfer">Save Transfer</string>
+    <string name="inbox_swap_direction">Swap transfer direction</string>
 
     <!-- Activity -->
     <string name="activity_mode_list">List</string>
     <string name="activity_mode_calendar">Calendar</string>
-    <string name="activity_search_hint">Search merchant, note...</string>
+    <string name="activity_search_hint">Search merchant, comment...</string>
     <string name="activity_empty_title">No transactions yet</string>
     <string name="activity_empty_subtitle">Tap + to log an expense in 3 seconds, or import a bank statement.</string>
     <string name="activity_uncategorized">Uncategorized</string>
@@ -91,7 +97,8 @@
     <!-- Transaction Detail & Splits -->
     <string name="tx_detail_title">Transaction Details</string>
     <string name="tx_merchant_label">Merchant</string>
-    <string name="tx_note_label">Note</string>
+    <string name="tx_note_label">Comment</string>
+    <string name="tx_comment_placeholder">Comment (e.g., for ceiling)</string>
     <string name="tx_account_label">Account</string>
     <string name="tx_category_label">Category</string>
     <string name="tx_date_label">Date</string>
@@ -397,14 +404,14 @@
     <string name="ai_open_budgets">Open Budgets</string>
     <string name="ai_save_as_report">Save to Reports</string>
 
-    <!-- AI Categorization (Hydrogen) & Import Rollback -->
+    <!-- AI Categorization (Helium) & Import Rollback -->
     <string name="ai_cat_banner_title">Uncategorized: %1$d</string>
-    <string name="ai_cat_banner_subtitle">Categorize all automatically with Gemini Hydrogen</string>
+    <string name="ai_cat_banner_subtitle">Categorize all automatically with Gemini Helium</string>
     <string name="ai_cat_action_button">AI Categorize</string>
-    <string name="ai_cat_running_title">Gemini Hydrogen is categorizing…</string>
+    <string name="ai_cat_running_title">Gemini Helium is categorizing…</string>
     <string name="ai_cat_running_progress">%1$d / %2$d processed (%3$d categorized)</string>
     <string name="ai_cat_stop_button">Stop</string>
-    <string name="import_auto_categorize_title">Auto-categorize with Gemini Hydrogen</string>
+    <string name="import_auto_categorize_title">Auto-categorize with Gemini Helium</string>
     <string name="import_auto_categorize_hint">Automatically assigns categories to imported rows right after import</string>
     <string name="import_preview_income_count">Income: %1$d</string>
     <string name="import_preview_expense_count">Expenses: %1$d</string>

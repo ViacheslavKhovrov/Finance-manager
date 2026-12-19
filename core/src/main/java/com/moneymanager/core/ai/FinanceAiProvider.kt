@@ -30,6 +30,11 @@ enum class GeminiModelOption(
         displayName = "Gemini 4 Hydrogen",
         shortName = "4 Hydrogen",
     ),
+    HELIUM(
+        modelId = "gemini-4-helium",
+        displayName = "Gemini 4 Helium",
+        shortName = "4 Helium",
+    ),
     NEON(
         modelId = "gemini-4-neon",
         displayName = "Gemini 4 Neon",

@@ -256,6 +256,63 @@ class TransactionService(
         return updated
     }
 
+    /**
+     * Converts an existing expense or income (e.g., an Inbox notification that was actually
+     * an internal transfer between the user's own accounts) into a posted TRANSFER between
+     * [fromAccountId] and [toAccountId], handling cross-currency conversion automatically.
+     */
+    suspend fun convertToTransfer(
+        transactionId: String,
+        fromAccountId: String,
+        toAccountId: String,
+        merchantName: String? = null,
+    ): TransactionRecord {
+        require(fromAccountId != toAccountId) { "Transfer source and destination accounts must differ" }
+        val existing = db.transactionDao().getById(transactionId)?.toDomain()
+            ?: throw IllegalArgumentException("Transaction not found: $transactionId")
+        val fromAccount = db.accountDao().getById(fromAccountId)
+            ?: throw IllegalArgumentException("Source account not found: $fromAccountId")
+        val toAccount = db.accountDao().getById(toAccountId)
+            ?: throw IllegalArgumentException("Destination account not found: $toAccountId")
+
+        val fromAmountMinor = if (existing.currencyCode.equals(fromAccount.currencyCode, ignoreCase = true)) {
+            existing.amountMinor
+        } else {
+            fxConverter.convert(existing.amountMinor, existing.currencyCode, fromAccount.currencyCode).convertedMinor
+        }
+        val toAmountMinor = if (fromAccount.currencyCode.equals(toAccount.currencyCode, ignoreCase = true)) {
+            fromAmountMinor
+        } else {
+            fxConverter.convert(fromAmountMinor, fromAccount.currencyCode, toAccount.currencyCode).convertedMinor
+        }
+        val baseCurrency = db.appSettingDao().getValue(AppSettingKeys.BASE_CURRENCY) ?: existing.baseCurrencyCode
+        val baseFx = fxConverter.convert(fromAmountMinor, fromAccount.currencyCode, baseCurrency)
+        val nowIso = DateFormatting.nowUtcIso()
+
+        val updated = existing.copy(
+            type = TransactionType.TRANSFER,
+            status = TransactionStatus.POSTED,
+            accountId = fromAccount.id,
+            amountMinor = fromAmountMinor,
+            currencyCode = fromAccount.currencyCode,
+            counterAccountId = toAccount.id,
+            counterAmountMinor = toAmountMinor,
+            counterCurrencyCode = toAccount.currencyCode,
+            baseCurrencyCode = baseCurrency,
+            baseAmountMinor = baseFx.convertedMinor,
+            fxRateMicros = baseFx.rateMicros,
+            categoryId = null,
+            merchant = merchantName?.trim()?.ifBlank { null } ?: existing.merchant,
+            updatedAt = nowIso,
+        )
+
+        db.withTransaction {
+            db.transactionDao().deleteSplitsForTransaction(transactionId)
+            db.transactionDao().update(updated.toEntity())
+        }
+        return updated
+    }
+
     suspend fun fetchSplits(transactionId: String): List<TransactionSplitRecord> {
         return db.transactionDao().getSplitsForTransaction(transactionId).map { it.toDomain() }
     }

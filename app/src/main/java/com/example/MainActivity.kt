@@ -606,8 +606,14 @@ private fun MoneyManagerAppShell(
     if (showInboxSheet) {
         InboxReviewSheet(
             pendingTransactions = state.pendingReviewTransactions,
+            accounts = state.accounts,
             categories = state.categories,
+            aiCategorizationProgress = state.aiCategorizationProgress,
             onApprove = viewModel::approveInboxItem,
+            onConvertToTransfer = viewModel::convertInboxItemToTransfer,
+            onDelete = viewModel::deleteTransaction,
+            onCategorizeWithHelium = { viewModel.categorizeTransactionsWithHydrogen() },
+            onCancelAiCategorization = viewModel::cancelAiCategorization,
             onDismiss = { showInboxSheet = false },
         )
     }

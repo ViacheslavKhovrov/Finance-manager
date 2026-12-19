@@ -638,6 +638,33 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun convertInboxItemToTransfer(
+        tx: TransactionRecord,
+        fromAccountId: String,
+        toAccountId: String,
+        merchantName: String? = null,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                container.transactionService.convertToTransfer(
+                    transactionId = tx.id,
+                    fromAccountId = fromAccountId,
+                    toAccountId = toAccountId,
+                    merchantName = merchantName,
+                )
+                refreshAnalytics()
+            }.onSuccess {
+                val lang = currentAiLanguage()
+                postStatusMessage(
+                    if (lang == AiLanguage.RU) "Операция преобразована в перевод"
+                    else "Converted to transfer",
+                )
+            }.onFailure { err ->
+                postStatusMessage(err.message ?: "Failed to convert to transfer")
+            }
+        }
+    }
+
     // --- Accounts, Manual Balance, Debts, Installments, Subscriptions, Budgets ---
 
     fun createAccount(
@@ -993,8 +1020,8 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
 
     /**
      * Categorizes all uncategorized transactions (or a specific [importBatchId]) using
-     * local [RuleEngine] first and then **Gemini 4 Hydrogen** (`gemini-4-hydrogen`) in
-     * merchant-deduplicated batches so an entire year of bank statements finishes rapidly.
+     * local [RuleEngine] first and then **Gemini 4 Helium** (`gemini-4-helium`) in
+     * merchant-deduplicated batches, moving categorized Inbox items straight to POSTED.
      */
     fun categorizeTransactionsWithHydrogen(importBatchId: String? = null) {
         if (_uiState.value.aiCategorizationProgress.isRunning) return
@@ -1003,12 +1030,25 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
             val lang = currentAiLanguage()
             try {
                 val txDao = container.database.transactionDao()
+                val promotedCount = if (importBatchId == null) {
+                    txDao.promoteCategorizedPendingToPosted(DateFormatting.nowUtcIso())
+                } else {
+                    0
+                }
                 val uncategorized = txDao.getUncategorized(importBatchId)
                 if (uncategorized.isEmpty()) {
-                    postStatusMessage(
-                        if (lang == AiLanguage.RU) "Все операции уже распределены по категориям"
-                        else "All transactions are already categorized",
-                    )
+                    if (promotedCount > 0) {
+                        refreshAnalytics()
+                        postStatusMessage(
+                            if (lang == AiLanguage.RU) "Подтверждено $promotedCount операций из Inbox"
+                            else "Confirmed $promotedCount categorized Inbox transactions",
+                        )
+                    } else {
+                        postStatusMessage(
+                            if (lang == AiLanguage.RU) "Все операции уже распределены по категориям"
+                            else "All transactions are already categorized",
+                        )
+                    }
                     return@launch
                 }
 
@@ -1110,7 +1150,7 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
                         throw e
                     } catch (e: Exception) {
                         failedChunks++
-                        Log.w("MainViewModel", "Hydrogen categorization chunk ${chunkIdx + 1}/${chunks.size} failed", e)
+                        Log.w("MainViewModel", "Helium categorization chunk ${chunkIdx + 1}/${chunks.size} failed", e)
                     }
                     processedTx += chunkTxCount
                     _uiState.update {
@@ -1131,15 +1171,15 @@ class MainViewModel(val container: AppContainer) : ViewModel() {
                 refreshAnalytics()
                 val summary = if (lang == AiLanguage.RU) {
                     if (failedChunks > 0 && categorizedTx == 0) {
-                        "Не удалось связаться с Gemini Hydrogen. Проверьте интернет и попробуйте снова."
+                        "Не удалось связаться с Gemini Helium. Проверьте интернет и попробуйте снова."
                     } else {
-                        "Gemini Hydrogen: категоризировано $categorizedTx из $totalTxCount операций"
+                        "Gemini Helium: категоризировано $categorizedTx из $totalTxCount операций"
                     }
                 } else {
                     if (failedChunks > 0 && categorizedTx == 0) {
-                        "Could not reach Gemini Hydrogen. Check your connection and try again."
+                        "Could not reach Gemini Helium. Check your connection and try again."
                     } else {
-                        "Gemini Hydrogen categorized $categorizedTx of $totalTxCount transactions"
+                        "Gemini Helium categorized $categorizedTx of $totalTxCount transactions"
                     }
                 }
                 postStatusMessage(summary)

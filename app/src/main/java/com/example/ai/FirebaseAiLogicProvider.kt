@@ -108,7 +108,7 @@ private data class StructuredCategoryAssignmentJson(
 /**
  * Built-in Gemini provider powered by Firebase AI Logic + App Check (no user API key required).
  *
- * Supports user-selectable Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`)
+ * Supports user-selectable Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-helium`, `gemini-4-neon`, `gemini-4-argon`)
  * with `ThinkingLevel` (`LOW`, `MEDIUM`, `HIGH`), structured report & budget generation, and
  * automatic split-timeout failover on transient availability errors.
  *
@@ -305,6 +305,10 @@ class FirebaseAiLogicProvider(
                 )
             },
         )
+
+    private val categorizationHeliumModel: GenerativeModel by lazy {
+        createCategorizationModel(GeminiModelOption.HELIUM.modelId, ThinkingLevel.LOW)
+    }
 
     private val categorizationHydrogenModel: GenerativeModel by lazy {
         createCategorizationModel(GeminiModelOption.HYDROGEN.modelId, ThinkingLevel.LOW)
@@ -560,8 +564,9 @@ class FirebaseAiLogicProvider(
     }
 
     /**
-     * Categorizes a chunk of deduplicated merchant groups using **Gemini 4 Hydrogen** (`gemini-4-hydrogen`)
-     * with `ThinkingLevel.LOW` and structured JSON output, returning validated `groupKey -> categoryId` pairs.
+     * Categorizes a chunk of deduplicated merchant groups using **Gemini 4 Helium** (`gemini-4-helium`)
+     * with `ThinkingLevel.LOW` and structured JSON output, cascading to Hydrogen and Flash-Lite on
+     * transient or model-availability errors, returning validated `groupKey -> categoryId` pairs.
      */
     suspend fun categorizeMerchantBatch(
         groups: List<MerchantCategorizationGroup>,
@@ -607,12 +612,7 @@ class FirebaseAiLogicProvider(
             }
         }
 
-        val rawJson = runWithFallback(
-            primary = categorizationHydrogenModel,
-            fallback = fallbackCategorizationModel,
-            primaryName = GeminiModelOption.HYDROGEN.modelId,
-            onFallback = {},
-        ) { model ->
+        val rawJson = runWithCategorizationCascade { model ->
             val sb = StringBuilder()
             model.generateContentStream(prompt).collect { chunk ->
                 chunk.text?.let { sb.append(it) }
@@ -680,10 +680,45 @@ class FirebaseAiLogicProvider(
             if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
                 return false
             }
+            if ("404" in message || "not found" in message || "not supported" in message) {
+                return true
+            }
             return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
                 TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
         }
         return false
+    }
+
+    private suspend fun <T> runWithCategorizationCascade(
+        block: suspend (GenerativeModel) -> T,
+    ): T {
+        val attempts = listOf(
+            Triple(categorizationHeliumModel, GeminiModelOption.HELIUM.modelId, 20_000L),
+            Triple(categorizationHydrogenModel, GeminiModelOption.HYDROGEN.modelId, 20_000L),
+            Triple(fallbackCategorizationModel, FALLBACK_MODEL_NAME, 25_000L),
+        )
+        var lastError: Exception? = null
+        for ((index, attempt) in attempts.withIndex()) {
+            val (model, name, timeoutMs) = attempt
+            val isLast = index == attempts.lastIndex
+            try {
+                return withTimeout(timeoutMs) { block(model) }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                lastError = e
+                if (isLast) throw e
+                Log.w(TAG, "Categorization model ($name) timed out after ${timeoutMs}ms; trying next", e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                if (isLast || !isTransientAiFailure(e)) {
+                    throw e
+                }
+                Log.w(TAG, "Categorization model ($name) unavailable/transient; trying next", e)
+            }
+        }
+        throw lastError ?: IllegalStateException("Categorization failed")
     }
 
     private suspend fun <T> runWithFallback(

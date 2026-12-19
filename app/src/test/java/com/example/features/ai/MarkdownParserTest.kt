@@ -57,11 +57,17 @@ class MarkdownParserTest {
     }
 
     @Test
-    fun `gemini models include hydrogen neon argon and fall back cleanly from legacy values`() {
+    fun `gemini models include hydrogen helium neon argon and fall back cleanly from legacy values`() {
         assertEquals(
-            listOf(GeminiModelOption.HYDROGEN, GeminiModelOption.NEON, GeminiModelOption.ARGON),
+            listOf(
+                GeminiModelOption.HYDROGEN,
+                GeminiModelOption.HELIUM,
+                GeminiModelOption.NEON,
+                GeminiModelOption.ARGON,
+            ),
             GeminiModelOption.entries,
         )
+        assertEquals(GeminiModelOption.HELIUM, GeminiModelOption.fromDb("gemini-4-helium"))
         assertEquals(GeminiModelOption.NEON, GeminiModelOption.fromDb("gemini-4-neon"))
         assertEquals(GeminiModelOption.HYDROGEN, GeminiModelOption.fromDb("gemini-3.5-flash-lite"))
         assertEquals(GeminiThinkingEffort.LOW, GeminiThinkingEffort.fromDb("minimal"))

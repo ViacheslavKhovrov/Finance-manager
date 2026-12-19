@@ -76,11 +76,17 @@
     <string name="inbox_approve">Подтвердить</string>
     <string name="inbox_learn_rule">Запомнить правило на будущее</string>
     <string name="inbox_select_category">Выберите категорию</string>
+    <string name="inbox_swipe_delete_hint">Свайп влево/вправо или ✕ — удалить ошибочную операцию</string>
+    <string name="inbox_remove_item">Удалить из Inbox</string>
+    <string name="inbox_mode_operation">Операция</string>
+    <string name="inbox_mode_transfer">Перевод</string>
+    <string name="inbox_save_transfer">Сохранить перевод</string>
+    <string name="inbox_swap_direction">Поменять направление перевода</string>
 
     <!-- Activity -->
     <string name="activity_mode_list">Список</string>
     <string name="activity_mode_calendar">Календарь</string>
-    <string name="activity_search_hint">Поиск по магазину, заметке...</string>
+    <string name="activity_search_hint">Поиск по магазину, комментарию...</string>
     <string name="activity_empty_title">Операций пока нет</string>
     <string name="activity_empty_subtitle">Нажмите +, чтобы записать расход за 3 секунды, или импортируйте выписку.</string>
     <string name="activity_uncategorized">Без категории</string>
@@ -91,7 +97,8 @@
     <!-- Transaction Detail & Splits -->
     <string name="tx_detail_title">Детали операции</string>
     <string name="tx_merchant_label">Магазин / Получатель</string>
-    <string name="tx_note_label">Заметка</string>
+    <string name="tx_note_label">Комментарий</string>
+    <string name="tx_comment_placeholder">Комментарий (например, за потолок)</string>
     <string name="tx_account_label">Счёт</string>
     <string name="tx_category_label">Категория</string>
     <string name="tx_date_label">Дата</string>
@@ -397,14 +404,14 @@
     <string name="ai_open_budgets">Открыть бюджеты</string>
     <string name="ai_save_as_report">В отчёты</string>
 
-    <!-- AI-категоризация (Hydrogen) и удаление импортов -->
+    <!-- AI-категоризация (Helium) и удаление импортов -->
     <string name="ai_cat_banner_title">Без категории: %1$d</string>
-    <string name="ai_cat_banner_subtitle">Разобрать все операции автоматически через Gemini Hydrogen</string>
+    <string name="ai_cat_banner_subtitle">Разобрать все операции автоматически через Gemini Helium</string>
     <string name="ai_cat_action_button">AI-категории</string>
-    <string name="ai_cat_running_title">Gemini Hydrogen разбирает категории…</string>
+    <string name="ai_cat_running_title">Gemini Helium разбирает категории…</string>
     <string name="ai_cat_running_progress">Обработано %1$d из %2$d (распределено: %3$d)</string>
     <string name="ai_cat_stop_button">Стоп</string>
-    <string name="import_auto_categorize_title">Автокатегоризация (Gemini Hydrogen)</string>
+    <string name="import_auto_categorize_title">Автокатегоризация (Gemini Helium)</string>
     <string name="import_auto_categorize_hint">Автоматически распределит категории по всем строкам сразу после импорта</string>
     <string name="import_preview_income_count">Доходы: %1$d</string>
     <string name="import_preview_expense_count">Расходы: %1$d</string>

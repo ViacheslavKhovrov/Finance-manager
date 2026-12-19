@@ -13,6 +13,11 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.example.MoneyManagerApplication
 import com.example.R
+import com.moneymanager.core.ai.AiCategorizationGrouper
+import com.moneymanager.core.ai.AiEngineMode
+import com.moneymanager.core.ai.AiLanguage
+import com.moneymanager.core.automation.RuleEngine
+import com.moneymanager.core.domain.AccountType
 import com.moneymanager.core.domain.AppSettingKeys
 import com.moneymanager.core.domain.BankProvider
 import com.moneymanager.core.domain.CurrencyCode
@@ -21,9 +26,9 @@ import com.moneymanager.core.domain.ImportSource
 import com.moneymanager.core.domain.MoneyFormatting
 import com.moneymanager.core.domain.TransactionStatus
 import com.moneymanager.core.domain.TransactionType
-import com.moneymanager.core.services.CreateTransactionRequest
-import com.moneymanager.core.domain.AccountType
 import com.moneymanager.core.persistence.SystemCategoryIds
+import com.moneymanager.core.persistence.toDomain
+import com.moneymanager.core.services.CreateTransactionRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,7 +37,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.Instant
+import kotlin.math.abs
+
+enum class CashbackFlow {
+    NONE,
+    EARNED,
+    REVERSED,
+}
 
 data class CapturedPaymentNotification(
     val bankProvider: BankProvider,
@@ -41,8 +55,18 @@ data class CapturedPaymentNotification(
     val currencyCode: String,
     val merchant: String,
     val cardLastFour: String?,
-    val isCashback: Boolean = false,
-)
+    val cashbackFlow: CashbackFlow = CashbackFlow.NONE,
+    val isWalletSource: Boolean = false,
+) {
+    val isCashback: Boolean
+        get() = cashbackFlow == CashbackFlow.EARNED
+
+    val isCashbackReversal: Boolean
+        get() = cashbackFlow == CashbackFlow.REVERSED
+
+    val routesToCashbackAccount: Boolean
+        get() = cashbackFlow != CashbackFlow.NONE
+}
 
 enum class NotificationCaptureOutcome {
     CAPTURED,
@@ -167,8 +191,11 @@ object NotificationCaptureMonitor {
 
 /**
  * Optional, user-enabled local notification listener capturing payment pushes from
- * Freedom Bank (SuperApp & Banker), Kaspi, Halyk Bank, and Google Wallet strictly on-device.
- * Unknown merchants are saved as `pending_review` (Inbox) while immediately updating account balance.
+ * Freedom Bank (SuperApp & Banker), Kaspi, Halyk Bank, and Google/Samsung Wallet strictly on-device.
+ * - Ignores Android group summary and ongoing notifications.
+ * - Deduplicates cross-app Google Pay / Samsung Pay + Bank pushes 1-to-1 within 3 minutes.
+ * - Routes cashback earnings (+Income) and cashback reversals (-Expense) to the Cashback account.
+ * - Converts foreign-currency notifications into the matched account's native currency.
  */
 class PaymentNotificationListenerService : NotificationListenerService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -190,6 +217,11 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         val pkg = sbn.packageName ?: return
         val notification = sbn.notification ?: return
         val extras = notification.extras ?: return
+
+        // Ignore Android synthetic group-summary & ongoing notifications to prevent
+        // duplicate or merged captures when bank apps stack multiple notifications.
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
 
         val isOwnTestChannel = pkg == packageName &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
@@ -245,8 +277,13 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                     return@launch
                 }
 
-                val outcome = persistCapturedPayment(container, parsed, pkg, postTimeMs)
+                val (outcome, pendingTxId) = persistCapturedPaymentWithPendingId(container, parsed, pkg, postTimeMs)
                 Log.i(TAG, "Processed notification from $pkg -> $outcome")
+                if (outcome == NotificationCaptureOutcome.CAPTURED && pendingTxId != null) {
+                    launch {
+                        autoCategorizePendingNotification(container, pendingTxId)
+                    }
+                }
             }.onFailure { err ->
                 Log.e(TAG, "Failed handling notification from $pkg", err)
             }
@@ -261,6 +298,21 @@ class PaymentNotificationListenerService : NotificationListenerService() {
 
     companion object {
         private const val TAG = "PaymentNotifListener"
+        private const val CROSS_APP_DEDUP_WINDOW_MS = 180_000L // 3 minutes (Google Pay <-> Bank push)
+        private const val SAME_SOURCE_REDELIVERY_WINDOW_MS = 20_000L // 20s same-app notification re-post
+        private const val NOTE_WALLET = "Auto-captured · Wallet"
+        private const val NOTE_BANK = "Auto-captured · Bank"
+        private const val NOTE_PAIRED = "Auto-captured · Wallet + Bank"
+
+        // Serializes notification persistence so simultaneous Google Wallet + Bank pushes never race.
+        private val captureMutex = Mutex()
+
+        val walletPackages: Set<String> = setOf(
+            "com.google.android.apps.walletnfcrel",
+            "com.google.android.apps.nbu.paisa.user",
+            "com.samsung.android.spay",
+            "com.samsung.android.samsungpay.gear",
+        )
 
         val supportedPackages: Map<String, BankProvider> = mapOf(
             // Kaspi.kz
@@ -289,7 +341,7 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         )
 
         private val blockedNotificationRegex = Regex(
-            """(?iu)(код подтверждения|код безопасности|никому не сообщайте|ваш код|одноразовый пароль|verification code|one-time|\botp\b|отказ|отклонено|недостаточно средств|declined|insufficient funds|одобрен кредит|получите до|рассрочка до|выиграйте|участвуйте)""",
+            """(?iu)(код подтверждения|код безопасности|никому не сообщайте|ваш код|одноразовый пароль|verification code|one-time|\botp\b|пин-?код|pin-?code|отказ|отклонен[оаы]?|недостаточно средств|попытка списания|не удалось списать|ошибка оплаты|плат[её]ж не прош[её]л|declined|insufficient funds|одобрен[ао]?\s+(?:кредит|рассрочк)|доступен\s+кредит|получите\s+до|рассрочка\s+до|выиграйте|участвуйте|напоминание\s+о\s+платеж|предстоящий\s+плат[её]ж|к\s+оплате\s+до|установлен\s+лимит|превышен\s+лимит|(?:кешб[эе]к|кэшб[эе]к|бонус[а-я]*|скидк[а-я]*|выгод[а-я]*)\s+до(?=$|[^\p{L}]))""",
         )
 
         private val trailingBalanceClauseRegex = Regex(
@@ -301,11 +353,11 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         )
 
         private val cashbackKeywordRegex = Regex(
-            """(?iu)(кешб[эе]к|кэшб[эе]к|cashback|бонус(?:ы|ов)?(?:\s+за\s+покупк|\s+начислен)?|начислен[оа]?\s+бонус)""",
+            """(?iu)(кешб[эе]к[а-я]*|кэшб[эе]к[а-я]*|cashback|бонус(?:ы|ов|а|ами)?(?:\s+за\s+покупк|\s+начислен)?|начислен[оа]?\s+бонус)""",
         )
 
         private val cashbackReversalRegex = Regex(
-            """(?iu)(списан[оаие]*\s+(?:кешб[эе]к|кэшб[эе]к|бонус|cashback)|отмен[аы]\s+(?:кешб[эе]к|кэшб[эе]к|бонус|cashback)|оплата\s+бонус)""",
+            """(?iu)((?:отмен[а-я]*|возврат[а-я]*|списан[а-я]*|корректировк[а-я]*|аннулир[а-я]*|удержан[а-я]*|перерасч[её]т[а-я]*)\s+(?:по\s+)?(?:кешб[эе]к[а-я]*|кэшб[эе]к[а-я]*|бонус[а-я]*|cashback)|(?:кешб[эе]к[а-я]*|кэшб[эе]к[а-я]*|бонус[а-я]*|cashback)\s+(?:отмен[а-я]*|списан[а-я]*|возвращ[а-я]*|аннулир[а-я]*|удержан[а-я]*|скорректирован[а-я]*|revers[a-z]*|cancel[a-z]*|refund[a-z]*|deduct[a-z]*|clawback)|(?:revers[a-z]*|cancel[a-z]*|refund[a-z]*|deduct[a-z]*)\s+(?:of\s+)?cashback|оплата\s+бонус[а-я]*)""",
         )
 
         private val cashbackAccountNameRegex = Regex(
@@ -320,22 +372,40 @@ class PaymentNotificationListenerService : NotificationListenerService() {
             """(?iu)([+\-−]?)\s*(₸|KZT|\$|USD|€|EUR|₽|RUB|£|GBP)\s*(\d[\d\s\u00A0\u202F\u2009,.]*\d|\d)""",
         )
 
+        private val bonusUnitAmountRegex = Regex(
+            """(?iu)([+\-−]?)\s*(\d[\d\s\u00A0\u202F\u2009,.]*\d|\d)\s*(?:Б|бонус(?:ов|а)?)(?=$|[^\p{L}])""",
+        )
+
         private val cardLast4Regex = Regex("""(?:\*{1,4}|•{2,4}|\.{2,4}|№)\s*(\d{4})""")
 
         private val expenseVerbRegex = Regex(
-            """(?iu)(покупк|оплат|списан|плат[её]ж|сняти|перевод на|исходящ|purchase|payment|paid|spent|debited|withdraw)""",
+            """(?iu)(покупк|оплат|списан|плат[её]ж|сняти|перевод\s+на|перевод\s+клиенту|вы\s+перевели|исходящ|purchase|payment|paid|spent|debited|withdraw)""",
         )
 
         private val incomeVerbRegex = Regex(
-            """(?iu)(пополнен|зачислен|получен|входящ|возврат|начислен|кешб[эе]к|кэшб[эе]к|cashback|refund|received|credited|deposit)""",
+            """(?iu)(пополнен|зачислен|получен|входящ|возврат|отмен[аы]\s+(?:покупк|оплат|операц|заказ)|перевод\s+от|вам\s+перевели|поступил[оа]?|поступлени[ея]|начислен|кешб[эе]к|кэшб[эе]к|cashback|refund|received|credited|deposit)""",
+        )
+
+        private val purchaseRefundRegex = Regex(
+            """(?iu)(возврат|refund|отмен[аы]\s+(?:покупк|оплат|операц|заказ)|отмен[её]н[ао]?\s+(?:покупк|оплат|операц|заказ))""",
         )
 
         private val paymentSignalRegex = Regex(
-            """(?iu)(freedom|фридом|kaspi|каспи|halyk|халык|google pay|wallet|покупк|оплат|списан|пополнен|зачислен|кешб[эе]к|кэшб[эе]к|cashback|бонус|purchase|payment|paid|spent|debited)""",
+            """(?iu)(freedom|фридом|kaspi|каспи|halyk|халык|google pay|google кошелек|wallet|покупк|оплат|списан|пополнен|зачислен|возврат|кешб[эе]к|кэшб[эе]к|cashback|бонус|purchase|payment|paid|spent|debited|refund)""",
+        )
+
+        private val genericWalletTitleRegex = Regex(
+            """(?iu)^(google\s*(?:pay|wallet|кошел[её]к)|samsung\s*pay|кошел[её]к|wallet)$""",
         )
 
         internal fun isCashbackAccountName(name: String): Boolean =
             cashbackAccountNameRegex.containsMatchIn(name)
+
+        internal fun isWalletPackage(packageName: String): Boolean {
+            if (packageName in walletPackages) return true
+            val lower = packageName.lowercase()
+            return lower.contains("walletnfcrel") || lower.contains("samsung.android.spay")
+        }
 
         internal data class ExtractedNotificationText(
             val title: String,
@@ -368,6 +438,10 @@ class PaymentNotificationListenerService : NotificationListenerService() {
             isOwnTestChannel: Boolean = false,
             acceptTestApps: Boolean = false,
         ): BankProvider? {
+            if (isWalletPackage(packageName)) {
+                return inferProviderFromText("$title $body") ?: BankProvider.OTHER
+            }
+
             supportedPackages[packageName]?.let { return it }
 
             val pkgLower = packageName.lowercase()
@@ -401,7 +475,7 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         private fun inferProviderFromText(text: String): BankProvider? {
             val lower = text.lowercase()
             return when {
-                lower.contains("freedom") || lower.contains("фридом") -> BankProvider.FREEDOM
+                lower.contains("freedom") || lower.contains("фридом") || lower.contains("supercard") -> BankProvider.FREEDOM
                 lower.contains("kaspi") || lower.contains("каспи") -> BankProvider.KASPI
                 lower.contains("halyk") || lower.contains("халык") || lower.contains("homebank") -> BankProvider.HALYK
                 lower.contains("forte") || lower.contains("форте") ||
@@ -417,6 +491,7 @@ class PaymentNotificationListenerService : NotificationListenerService() {
             body: String,
             providerOverride: BankProvider? = null,
         ): CapturedPaymentNotification? {
+            val isWallet = isWalletPackage(packageName)
             val provider = providerOverride
                 ?: resolveBankProvider(packageName, title, body)
                 ?: return null
@@ -425,19 +500,21 @@ class PaymentNotificationListenerService : NotificationListenerService() {
             if (combined.isBlank()) return null
             if (blockedNotificationRegex.containsMatchIn(combined)) return null
 
-            val isTitleCashback = cashbackKeywordRegex.containsMatchIn(title) &&
-                !cashbackReversalRegex.containsMatchIn(title)
+            val isTitleCashbackReversal = cashbackReversalRegex.containsMatchIn(title)
+            val isTitleCashback = cashbackKeywordRegex.containsMatchIn(title)
 
             // Strip trailing balance/available info (across newlines too).
             // Only strip trailing ". Кешбэк +..." clauses when the notification itself is NOT a cashback push.
             var primaryBody = body.replace(trailingBalanceClauseRegex, "").trim()
-            if (!isTitleCashback) {
+            if (!isTitleCashback && !isTitleCashbackReversal) {
                 primaryBody = primaryBody.replace(trailingCashbackClauseRegex, "").trim()
             }
             val primaryCombined = "$title $primaryBody".trim()
 
-            val primaryAmountHit = extractAmount(primaryCombined)
-            val amountHit = primaryAmountHit ?: extractAmount(combined) ?: return null
+            val primaryAmountHit = extractAmount(primaryCombined, allowBonusUnit = isTitleCashback)
+            val amountHit = primaryAmountHit
+                ?: extractAmount(combined, allowBonusUnit = cashbackKeywordRegex.containsMatchIn(combined))
+                ?: return null
             val currency = amountHit.currencyCode
             val amountMinor = MoneyFormatting.parseMajorToMinor(
                 amountHit.rawNumber,
@@ -448,40 +525,51 @@ class PaymentNotificationListenerService : NotificationListenerService() {
             val typeContext = if (primaryAmountHit != null) primaryCombined else combined
             val hasExpenseVerb = expenseVerbRegex.containsMatchIn(typeContext)
             val hasIncomeVerb = incomeVerbRegex.containsMatchIn(typeContext)
-            val isRefund = typeContext.contains("возврат", ignoreCase = true) ||
-                typeContext.contains("refund", ignoreCase = true)
 
-            val isCashbackReversal = cashbackReversalRegex.containsMatchIn(typeContext)
             val cashbackMatch = cashbackKeywordRegex.find(typeContext)
             val expenseMatch = expenseVerbRegex.find(typeContext)
-            val isExpenseBeforeCashback = expenseMatch != null &&
+            val isExpenseBeforeCashback = !isTitleCashback &&
+                !isTitleCashbackReversal &&
+                expenseMatch != null &&
                 cashbackMatch != null &&
                 expenseMatch.range.first < cashbackMatch.range.first
 
-            val isCashback = !isCashbackReversal &&
-                amountHit.sign != "-" &&
-                amountHit.sign != "−" &&
-                (isTitleCashback || (cashbackMatch != null && !isExpenseBeforeCashback))
+            val isExplicitCashbackReversal = isTitleCashbackReversal || cashbackReversalRegex.containsMatchIn(typeContext)
+            val isNegativeAmount = amountHit.sign == "-" || amountHit.sign == "−"
+            val isPositiveAmount = amountHit.sign == "+"
+            val isCashbackContext = isTitleCashback || (cashbackMatch != null && !isExpenseBeforeCashback)
+
+            val cashbackFlow = when {
+                isExplicitCashbackReversal -> CashbackFlow.REVERSED
+                isCashbackContext && isNegativeAmount -> CashbackFlow.REVERSED
+                isCashbackContext -> CashbackFlow.EARNED
+                else -> CashbackFlow.NONE
+            }
+
+            // A purchase/order refund (e.g., "Возврат средств +110 ₸" when Arbuz order total drops)
+            // MUST NOT trigger on cashback reversals like "Возврат кешбэка -27,50 ₸"!
+            val isPurchaseRefund = cashbackFlow == CashbackFlow.NONE &&
+                !isNegativeAmount &&
+                purchaseRefundRegex.containsMatchIn(typeContext)
 
             val isIncome = when {
-                isRefund -> true
-                amountHit.sign == "-" || amountHit.sign == "−" -> false
-                isCashback -> true
-                amountHit.sign == "+" -> true
+                cashbackFlow == CashbackFlow.REVERSED -> false
+                cashbackFlow == CashbackFlow.EARNED -> true
+                isPurchaseRefund -> true
+                isNegativeAmount -> false
+                isPositiveAmount -> true
                 hasExpenseVerb -> false
                 hasIncomeVerb -> true
                 else -> false
             }
 
             val card4 = cardLast4Regex.find(combined)?.groupValues?.get(1)
-            val cleanedFromBody = cleanMerchantCandidate(primaryBody)
-            val cleanedFromTitle = cleanMerchantCandidate(title)
-            val cleanedMerchant = when {
-                cleanedFromBody.isNotBlank() -> cleanedFromBody
-                cleanedFromTitle.isNotBlank() -> cleanedFromTitle
-                isCashback -> "Кешбэк"
-                else -> "Card Payment"
-            }
+            val cleanedMerchant = extractMerchant(
+                title = title,
+                primaryBody = primaryBody,
+                isWallet = isWallet,
+                cashbackFlow = cashbackFlow,
+            )
 
             return CapturedPaymentNotification(
                 bankProvider = provider,
@@ -490,8 +578,41 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                 currencyCode = currency,
                 merchant = cleanedMerchant,
                 cardLastFour = card4,
-                isCashback = isCashback,
+                cashbackFlow = cashbackFlow,
+                isWalletSource = isWallet,
             )
+        }
+
+        private fun extractMerchant(
+            title: String,
+            primaryBody: String,
+            isWallet: Boolean,
+            cashbackFlow: CashbackFlow,
+        ): String {
+            val cleanedFromBody = cleanMerchantCandidate(primaryBody)
+            val cleanedFromTitle = if (genericWalletTitleRegex.matches(title.trim())) {
+                ""
+            } else {
+                cleanMerchantCandidate(title)
+            }
+
+            // Google Wallet / Samsung Pay ALWAYS place the merchant name in the title
+            // (e.g., Title: "IP LI I.A.", Body: "950,00 ₸ с карты Freedom World ••4831").
+            if (isWallet) {
+                return when {
+                    cleanedFromTitle.isNotBlank() -> cleanedFromTitle
+                    cleanedFromBody.isNotBlank() -> cleanedFromBody
+                    else -> "Card Payment"
+                }
+            }
+
+            return when {
+                cleanedFromBody.isNotBlank() -> cleanedFromBody
+                cleanedFromTitle.isNotBlank() -> cleanedFromTitle
+                cashbackFlow == CashbackFlow.REVERSED -> "Отмена кешбэка"
+                cashbackFlow == CashbackFlow.EARNED -> "Кешбэк"
+                else -> "Card Payment"
+            }
         }
 
         private fun cleanMerchantCandidate(raw: String): String {
@@ -502,24 +623,24 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                 .replace(cardLast4Regex, "")
                 .replace(
                     Regex(
-                        """(?iu)(списан[аоы]?\s+сумма\s+за\s+заказ|списан[аоы]?\s+с\s+(?:карты|сч[её]та|supercard|deposit\s*card|invest\s*card|freedom\s*card)|за\s+покупку(?:\s+в)?|за\s+заказ(?:\s+в)?|начислен[оа]?\s+(?:кешб[эе]к|кэшб[эе]к|бонус[а-я]*))""",
+                        """(?iu)(списан[аоы]?\s+сумма\s+за\s+заказ|списан[аоы]?\s+с\s+(?:карты|сч[её]та|supercard|deposit\s*card|invest\s*card|freedom\s*card|freedom\s*world)|за\s+покупку(?:\s+в)?|за\s+заказ(?:\s+в)?|начислен[оа]?\s+(?:кешб[эе]к[а-я]*|кэшб[эе]к[а-я]*|бонус[а-я]*)|(?:отмен[а-я]*|возврат[а-я]*|списан[а-я]*|корректировк[а-я]*|аннулир[а-я]*)\s+(?:по\s+)?(?:кешб[эе]к[а-я]*|кэшб[эе]к[а-я]*|бонус[а-я]*|средств|покупк[а-я]*|оплат[а-я]*|заказ[а-я]*))""",
                     ),
                     "",
                 )
                 .replace(
                     Regex(
-                        """(?iu)(freedom\s+bank|freedom\s+superapp|freedom\s+banker|freedom|фридом\s+банк|фридом|supercard|deposit\s*card|invest\s*card|kaspi\s+gold|kaspi\.kz|kaspi|halyk\s+bank|halyk|homebank|google\s+pay|google\s+wallet)""",
+                        """(?iu)(freedom\s+bank|freedom\s+superapp|freedom\s+banker|freedom\s+world|freedom\s+card|freedom|фридом\s+банк|фридом|supercard|deposit\s*card|invest\s*card|kaspi\s+gold|kaspi\.kz|kaspi|halyk\s+bank|halyk|homebank|google\s+pay|google\s+wallet|google\s+кошел[её]к|samsung\s+pay)""",
                     ),
                     "",
                 )
                 .replace(
                     Regex(
-                        """(?iu)(успешная\s+оплата|покупка|оплата|списание|списано|списана|доступно|остаток|баланс|пополнение|зачисление|начислен[оа]?|кешб[эе]к|кэшб[эе]к|cashback|бонус[а-я]*|перевод|плат[её]ж|карта|по\s+карте|с\s+карты|purchase|payment|paid|spent|debited)""",
+                        """(?iu)(успешная\s+оплата|покупка|оплата|списание|списано|списана|доступно|остаток|баланс|пополнение|зачисление|возврат|отмена|корректировка|начислен[оа]?|кешб[эе]к[а-я]*|кэшб[эе]к[а-я]*|cashback|бонус[а-я]*|перевод|плат[её]ж|карта|по\s+карте|с\s+карты|mastercard|visa|world|platinum|infinite|signature|purchase|payment|paid|spent|debited|refund)""",
                     ),
                     "",
                 )
                 .replace(Regex("""[:\-—•|/]+"""), " ")
-                .replace(Regex("""(?iu)^\s*(в|at|in|за|с|на|from|for)\s+"""), "")
+                .replace(Regex("""(?iu)^\s*(в|at|in|за|с|на|от|по|from|for|with)\s+"""), "")
                 .replace(Regex("""\s+"""), " ")
                 .trim(' ', '.', ',', ';')
         }
@@ -530,10 +651,10 @@ class PaymentNotificationListenerService : NotificationListenerService() {
             val currencyCode: String,
         )
 
-        private fun extractAmount(text: String): AmountMatch? {
+        private fun extractAmount(text: String, allowBonusUnit: Boolean = false): AmountMatch? {
             val suffix = suffixAmountRegex.find(text)
             val prefix = prefixAmountRegex.find(text)
-            return when {
+            val standard = when {
                 prefix != null && (suffix == null || prefix.range.first < suffix.range.first) -> AmountMatch(
                     sign = prefix.groupValues[1],
                     rawNumber = prefix.groupValues[3],
@@ -546,6 +667,18 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                 )
                 else -> null
             }
+            if (standard != null) return standard
+            if (allowBonusUnit) {
+                val bonus = bonusUnitAmountRegex.find(text)
+                if (bonus != null) {
+                    return AmountMatch(
+                        sign = bonus.groupValues[1],
+                        rawNumber = bonus.groupValues[2],
+                        currencyCode = CurrencyCode.KZT,
+                    )
+                }
+            }
+            return null
         }
 
         private fun normalizeCurrencyToken(token: String): String {
@@ -566,20 +699,33 @@ class PaymentNotificationListenerService : NotificationListenerService() {
             parsed: CapturedPaymentNotification,
             sourcePackage: String,
             postTimeMs: Long = System.currentTimeMillis(),
-        ): NotificationCaptureOutcome {
+        ): NotificationCaptureOutcome = persistCapturedPaymentWithPendingId(
+            container = container,
+            parsed = parsed,
+            sourcePackage = sourcePackage,
+            postTimeMs = postTimeMs,
+        ).first
+
+        private suspend fun persistCapturedPaymentWithPendingId(
+            container: com.example.di.AppContainer,
+            parsed: CapturedPaymentNotification,
+            sourcePackage: String,
+            postTimeMs: Long = System.currentTimeMillis(),
+        ): Pair<NotificationCaptureOutcome, String?> = captureMutex.withLock {
             val accounts = container.accountService.getAccountsWithBalances()
-            if (accounts.isEmpty() && !parsed.isCashback) {
+            if (accounts.isEmpty() && !parsed.routesToCashbackAccount) {
                 NotificationCaptureMonitor.recordEvent(
                     packageName = sourcePackage,
                     outcome = NotificationCaptureOutcome.NO_ACCOUNTS,
                     summary = "No active accounts to record ${parsed.merchant}",
                 )
-                return NotificationCaptureOutcome.NO_ACCOUNTS
+                return@withLock NotificationCaptureOutcome.NO_ACCOUNTS to null
             }
 
             val matchedAccountId: String
             val matchedAccountName: String
-            if (parsed.isCashback) {
+            val matchedAccountCurrency: String
+            if (parsed.routesToCashbackAccount) {
                 val cashbackAccounts = accounts.filter { isCashbackAccountName(it.account.name) }
                 val existingCashback = cashbackAccounts.firstOrNull { acc ->
                     parsed.bankProvider != BankProvider.OTHER &&
@@ -595,6 +741,7 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                 if (existingCashback != null) {
                     matchedAccountId = existingCashback.account.id
                     matchedAccountName = existingCashback.account.name
+                    matchedAccountCurrency = existingCashback.account.currencyCode
                 } else {
                     val createdName = when (parsed.bankProvider) {
                         BankProvider.FREEDOM -> "Freedom Кешбэк"
@@ -611,6 +758,7 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                     )
                     matchedAccountId = created.id
                     matchedAccountName = created.name
+                    matchedAccountCurrency = created.currencyCode
                 }
             } else {
                 val regularAccounts = accounts.filterNot { isCashbackAccountName(it.account.name) }
@@ -629,10 +777,25 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                 } ?: regularAccounts.first()
                 matchedAccountId = matchedAccount.account.id
                 matchedAccountName = matchedAccount.account.name
+                matchedAccountCurrency = matchedAccount.account.currencyCode
             }
 
+            // Keep account balances strictly in the account's native currency
+            // (prevents e.g. $10.00 on a KZT card from subtracting 10 KZT instead of ~5,000 KZT).
+            val isCurrencyConverted = !parsed.currencyCode.equals(matchedAccountCurrency, ignoreCase = true)
+            val effectiveAmountMinor = if (isCurrencyConverted) {
+                container.fxConverter.convert(
+                    amountMinor = parsed.amountMinor,
+                    fromCurrency = parsed.currencyCode,
+                    toCurrency = matchedAccountCurrency,
+                ).convertedMinor
+            } else {
+                parsed.amountMinor
+            }
+            val effectiveCurrencyCode = matchedAccountCurrency
+
             val classification = container.ruleEngine.classify(parsed.merchant)
-            val resolvedCategoryId = if (parsed.isCashback) {
+            val resolvedCategoryId = if (parsed.routesToCashbackAccount) {
                 SystemCategoryIds.CASHBACK
             } else {
                 classification.categoryId
@@ -643,47 +806,150 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                 TransactionStatus.PENDING_REVIEW
             }
 
-            val occurredIso = DateFormatting.formatInstantUtc(Instant.ofEpochMilli(postTimeMs))
-            // Bucket deduplication to 1-minute window so duplicate OS re-deliveries are ignored
-            // while two legitimate purchases minutes apart (or repeated tests) both save cleanly.
-            val minuteBucket = (postTimeMs / 60_000L).toInt()
+            val normalizedBrand = classification.normalizedMerchant ?: parsed.merchant
+            val cleanMerchant = when (parsed.cashbackFlow) {
+                CashbackFlow.EARNED -> {
+                    if (cashbackKeywordRegex.containsMatchIn(normalizedBrand)) {
+                        normalizedBrand
+                    } else {
+                        "Кешбэк · $normalizedBrand"
+                    }
+                }
+                CashbackFlow.REVERSED -> {
+                    if (cashbackReversalRegex.containsMatchIn(normalizedBrand) ||
+                        normalizedBrand.startsWith("Отмена кешбэка", ignoreCase = true)
+                    ) {
+                        normalizedBrand
+                    } else {
+                        "Отмена кешбэка · $normalizedBrand"
+                    }
+                }
+                CashbackFlow.NONE -> normalizedBrand
+            }
+
+            val occurredInstant = Instant.ofEpochMilli(postTimeMs)
+            val occurredIso = DateFormatting.formatInstantUtc(occurredInstant)
+            val sourceNote = if (parsed.isWalletSource) NOTE_WALLET else NOTE_BANK
+
+            // 1. Cross-app (Google Pay / Samsung Pay <-> Bank app) & same-app rapid re-delivery deduplication
+            val windowStartIso = DateFormatting.formatInstantUtc(occurredInstant.minusMillis(CROSS_APP_DEDUP_WINDOW_MS))
+            val windowEndIso = DateFormatting.formatInstantUtc(occurredInstant.plusMillis(CROSS_APP_DEDUP_WINDOW_MS))
+            val recentCandidates = container.database.transactionDao().findRecentCapturedNotifications(
+                type = parsed.type.dbValue,
+                amountMinor = effectiveAmountMinor,
+                currencyCode = effectiveCurrencyCode,
+                windowStartIso = windowStartIso,
+                windowEndIso = windowEndIso,
+            )
+
+            // 1a. Cross-source 1-to-1 pairing (Wallet <-> Bank push for the exact same tap-to-pay!)
+            val crossSourceMatch = recentCandidates.firstOrNull { candidate ->
+                val note = candidate.note.orEmpty()
+                val alreadyPaired = note.contains(NOTE_PAIRED)
+                val isOppositeSource = if (parsed.isWalletSource) {
+                    note.startsWith(NOTE_BANK) && !alreadyPaired
+                } else {
+                    note.startsWith(NOTE_WALLET) && !alreadyPaired
+                }
+                val sameAccount = candidate.accountId == matchedAccountId
+                val merchantOverlaps = merchantsLikelySame(candidate.merchant, cleanMerchant) ||
+                    merchantsLikelySame(candidate.rawMerchant, parsed.merchant)
+                isOppositeSource && (sameAccount || merchantOverlaps)
+            }
+            if (crossSourceMatch != null) {
+                val nowIso = DateFormatting.nowUtcIso()
+                val shouldUpgradeMerchant = isGenericMerchantName(crossSourceMatch.merchant) &&
+                    !isGenericMerchantName(cleanMerchant)
+                val shouldUpgradeCategory = crossSourceMatch.categoryId == null && resolvedCategoryId != null
+                val suffix = crossSourceMatch.note.orEmpty()
+                    .removePrefix(NOTE_WALLET)
+                    .removePrefix(NOTE_BANK)
+                    .trim()
+                val updatedNote = if (suffix.isNotEmpty()) "$NOTE_PAIRED $suffix" else NOTE_PAIRED
+                container.database.transactionDao().update(
+                    crossSourceMatch.copy(
+                        merchant = if (shouldUpgradeMerchant) cleanMerchant else crossSourceMatch.merchant,
+                        categoryId = if (shouldUpgradeCategory) resolvedCategoryId else crossSourceMatch.categoryId,
+                        status = if (shouldUpgradeCategory) TransactionStatus.POSTED.dbValue else crossSourceMatch.status,
+                        note = updatedNote,
+                        updatedAt = nowIso,
+                    ),
+                )
+                NotificationCaptureMonitor.recordEvent(
+                    packageName = sourcePackage,
+                    outcome = NotificationCaptureOutcome.DUPLICATE,
+                    summary = "Paired Wallet/Bank duplicate skipped: $cleanMerchant",
+                )
+                return@withLock NotificationCaptureOutcome.DUPLICATE to null
+            }
+
+            // 1b. Same-source rapid re-delivery (Android re-posting or updating an active notification)
+            val sameSourceRedelivery = recentCandidates.firstOrNull { candidate ->
+                if (candidate.accountId != matchedAccountId) return@firstOrNull false
+                val note = candidate.note.orEmpty()
+                val matchesSameSource = note.startsWith(sourceNote) || note.startsWith(NOTE_PAIRED)
+                if (!matchesSameSource) return@firstOrNull false
+                val candidateMs = runCatching { DateFormatting.parseUtcIso(candidate.occurredAt).toEpochMilli() }
+                    .getOrDefault(0L)
+                val deltaMs = abs(postTimeMs - candidateMs)
+                deltaMs <= SAME_SOURCE_REDELIVERY_WINDOW_MS && (
+                    merchantsLikelySame(candidate.rawMerchant, parsed.merchant) ||
+                        merchantsLikelySame(candidate.merchant, cleanMerchant)
+                    )
+            }
+            if (sameSourceRedelivery != null) {
+                NotificationCaptureMonitor.recordEvent(
+                    packageName = sourcePackage,
+                    outcome = NotificationCaptureOutcome.DUPLICATE,
+                    summary = "Duplicate skipped: $cleanMerchant",
+                )
+                return@withLock NotificationCaptureOutcome.DUPLICATE to null
+            }
+
+            // 2. Exact importHash safety net (20-second bucket so back-to-back genuine taps 25s apart both save)
+            val timeBucket = (postTimeMs / SAME_SOURCE_REDELIVERY_WINDOW_MS).toInt()
+            val hashPrefix = when (parsed.cashbackFlow) {
+                CashbackFlow.EARNED -> "cashback:"
+                CashbackFlow.REVERSED -> "cashback_rev:"
+                CashbackFlow.NONE -> ""
+            }
             val importHash = container.deduplicator.computeImportHash(
                 accountId = matchedAccountId,
                 occurredDateIso = occurredIso,
-                amountMinor = parsed.amountMinor,
-                currencyCode = parsed.currencyCode,
-                rawMerchant = if (parsed.isCashback) "cashback:${parsed.merchant}" else parsed.merchant,
-                occurrenceIndex = minuteBucket,
+                amountMinor = effectiveAmountMinor,
+                currencyCode = effectiveCurrencyCode,
+                rawMerchant = "$hashPrefix${parsed.merchant}",
+                occurrenceIndex = timeBucket,
             )
             if (container.database.transactionDao().getByImportHash(importHash) != null) {
                 NotificationCaptureMonitor.recordEvent(
                     packageName = sourcePackage,
                     outcome = NotificationCaptureOutcome.DUPLICATE,
-                    summary = "Duplicate skipped: ${parsed.merchant}",
+                    summary = "Duplicate skipped: $cleanMerchant",
                 )
-                return NotificationCaptureOutcome.DUPLICATE
+                return@withLock NotificationCaptureOutcome.DUPLICATE to null
             }
 
-            val normalizedBrand = classification.normalizedMerchant ?: parsed.merchant
-            val cleanMerchant = if (parsed.isCashback) {
-                if (cashbackKeywordRegex.containsMatchIn(normalizedBrand)) {
-                    normalizedBrand
-                } else {
-                    "Кешбэк · $normalizedBrand"
+            val noteText = buildString {
+                append(sourceNote)
+                if (isCurrencyConverted) {
+                    val orig = MoneyFormatting.format(parsed.amountMinor, parsed.currencyCode, stripZeroDecimals = false)
+                    append(" (orig: ")
+                    append(orig)
+                    append(")")
                 }
-            } else {
-                normalizedBrand
             }
-            container.transactionService.createTransaction(
+
+            val createdRecord = container.transactionService.createTransaction(
                 CreateTransactionRequest(
                     type = parsed.type,
                     accountId = matchedAccountId,
-                    amountMinor = parsed.amountMinor,
-                    currencyCode = parsed.currencyCode,
+                    amountMinor = effectiveAmountMinor,
+                    currencyCode = effectiveCurrencyCode,
                     categoryId = resolvedCategoryId,
                     merchant = cleanMerchant,
                     rawMerchant = parsed.merchant,
-                    note = "Auto-captured from notification",
+                    note = noteText,
                     occurredAtIso = occurredIso,
                     status = status,
                     source = ImportSource.NOTIFICATION_CAPTURE,
@@ -693,8 +959,8 @@ class PaymentNotificationListenerService : NotificationListenerService() {
             container.refreshWidgetSnapshot()
 
             val formattedAmount = MoneyFormatting.format(
-                amountMinor = if (parsed.type == TransactionType.EXPENSE) -parsed.amountMinor else parsed.amountMinor,
-                currencyCode = parsed.currencyCode,
+                amountMinor = if (parsed.type == TransactionType.EXPENSE) -effectiveAmountMinor else effectiveAmountMinor,
+                currencyCode = effectiveCurrencyCode,
                 stripZeroDecimals = true,
             )
             NotificationCaptureMonitor.recordEvent(
@@ -702,7 +968,78 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                 outcome = NotificationCaptureOutcome.CAPTURED,
                 summary = "$cleanMerchant • $formattedAmount ($matchedAccountName)",
             )
-            return NotificationCaptureOutcome.CAPTURED
+            val pendingId = if (status == TransactionStatus.PENDING_REVIEW &&
+                parsed.type in setOf(TransactionType.EXPENSE, TransactionType.INCOME)
+            ) {
+                createdRecord.id
+            } else {
+                null
+            }
+            NotificationCaptureOutcome.CAPTURED to pendingId
+        }
+
+        private suspend fun autoCategorizePendingNotification(
+            container: com.example.di.AppContainer,
+            transactionId: String,
+        ) {
+            runCatching {
+                val aiMode = AiEngineMode.fromDb(container.getSetting(AppSettingKeys.AI_MODE))
+                if (aiMode != AiEngineMode.BUILTIN_GEMINI) return
+
+                val txDao = container.database.transactionDao()
+                val entity = txDao.getById(transactionId) ?: return
+                if (entity.categoryId != null || entity.status != TransactionStatus.PENDING_REVIEW.dbValue) return
+
+                val categories = container.database.categoryDao()
+                    .getAll()
+                    .filter { it.isArchived == 0 }
+                    .map { it.toDomain() }
+                if (categories.isEmpty()) return
+
+                val groups = AiCategorizationGrouper.groupTransactions(listOf(entity))
+                if (groups.isEmpty()) return
+
+                val locale = container.getSetting(AppSettingKeys.APP_LANGUAGE) ?: "ru"
+                val lang = if (locale.startsWith("ru", ignoreCase = true)) AiLanguage.RU else AiLanguage.EN
+                val assignments = container.firebaseAiLogic.categorizeMerchantBatch(
+                    groups = groups,
+                    categories = categories,
+                    language = lang,
+                )
+                val group = groups.first()
+                val assignedCategoryId = assignments[group.groupKey] ?: return
+                txDao.bulkAssignCategory(
+                    ids = listOf(entity.id),
+                    categoryId = assignedCategoryId,
+                    updatedAt = DateFormatting.nowUtcIso(),
+                )
+                if (group.transactionType == TransactionType.EXPENSE &&
+                    assignedCategoryId != SystemCategoryIds.OTHER_EXPENSE
+                ) {
+                    runCatching {
+                        container.ruleEngine.learnRule(
+                            rawMerchant = group.displayMerchant,
+                            categoryId = assignedCategoryId,
+                        )
+                    }
+                }
+                container.refreshWidgetSnapshot()
+                Log.i(TAG, "Gemini Helium auto-categorized notification ${entity.id} -> $assignedCategoryId")
+            }.onFailure { err ->
+                Log.w(TAG, "Auto-categorization via Gemini Helium skipped for $transactionId", err)
+            }
+        }
+
+        private fun isGenericMerchantName(name: String?): Boolean {
+            val norm = RuleEngine.normalizeText(name)
+            return norm.isBlank() || norm == "card payment" || norm == "world"
+        }
+
+        private fun merchantsLikelySame(a: String?, b: String?): Boolean {
+            val na = RuleEngine.normalizeText(a).replace(Regex("""[^\p{L}\d]"""), "")
+            val nb = RuleEngine.normalizeText(b).replace(Regex("""[^\p{L}\d]"""), "")
+            if (na.isBlank() || nb.isBlank()) return false
+            return na == nb || (na.length >= 4 && nb.contains(na)) || (nb.length >= 4 && na.contains(nb))
         }
     }
 }

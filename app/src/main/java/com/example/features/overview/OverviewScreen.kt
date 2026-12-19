@@ -21,16 +21,22 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PieChart
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -45,10 +51,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -73,15 +86,21 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.designsystem.AppTheme
 import com.example.designsystem.EmptyStateCard
+import com.example.designsystem.MoneyFormatter
 import com.example.designsystem.MoneyText
 import com.example.designsystem.SectionHeader
 import com.example.features.MainUiState
+import com.example.features.importexport.AiCategorizationBannerCard
+import com.example.features.quickadd.AccountListPickerSheet
+import com.moneymanager.core.ai.AiCategorizationProgress
 import com.moneymanager.core.ai.InsightSeverity
+import com.moneymanager.core.domain.AccountWithBalance
 import com.moneymanager.core.domain.CategoryKind
 import com.moneymanager.core.domain.CategoryRecord
 import com.moneymanager.core.domain.DateFormatting
 import com.moneymanager.core.domain.SpendingPeriodMode
 import com.moneymanager.core.domain.TransactionRecord
+import com.moneymanager.core.domain.TransactionType
 import com.moneymanager.core.services.CategoryBreakdownItem
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -923,21 +942,42 @@ private fun formatPeriodLabel(
 @Composable
 fun InboxReviewSheet(
     pendingTransactions: List<TransactionRecord>,
+    accounts: List<AccountWithBalance>,
     categories: List<CategoryRecord>,
+    aiCategorizationProgress: AiCategorizationProgress,
     onApprove: (tx: TransactionRecord, categoryId: String, merchantName: String, learnRule: Boolean) -> Unit,
+    onConvertToTransfer: (tx: TransactionRecord, fromAccountId: String, toAccountId: String, merchantName: String?) -> Unit,
+    onDelete: (String) -> Unit,
+    onCategorizeWithHelium: () -> Unit,
+    onCancelAiCategorization: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val accountsById = remember(accounts) { accounts.associateBy { it.account.id } }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = AppTheme.SpacingMd, vertical = AppTheme.SpacingSm),
-            verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingMd),
+            verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm),
         ) {
             Text(
                 text = stringResource(R.string.inbox_title),
                 style = MaterialTheme.typography.titleLarge,
             )
+
+            if (pendingTransactions.isNotEmpty() || aiCategorizationProgress.isRunning) {
+                AiCategorizationBannerCard(
+                    uncategorizedCount = pendingTransactions.size,
+                    progress = aiCategorizationProgress,
+                    onStartCategorization = onCategorizeWithHelium,
+                    onStopCategorization = onCancelAiCategorization,
+                )
+            }
 
             if (pendingTransactions.isEmpty()) {
                 EmptyStateCard(
@@ -946,18 +986,78 @@ fun InboxReviewSheet(
                     subtitle = stringResource(R.string.inbox_empty),
                 )
             } else {
+                Text(
+                    text = stringResource(R.string.inbox_swipe_delete_hint),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingMd),
-                    modifier = Modifier.height(420.dp),
+                    modifier = Modifier.heightIn(max = 500.dp),
                 ) {
                     items(pendingTransactions, key = { it.id }) { tx ->
-                        InboxItemEditorCard(
-                            tx = tx,
-                            categories = categories.filter { it.kind == CategoryKind.EXPENSE },
-                            onApprove = { catId, name, learn ->
-                                onApprove(tx, catId, name, learn)
+                        val dismissState = rememberSwipeToDismissBoxState(
+                            confirmValueChange = { value ->
+                                if (value == SwipeToDismissBoxValue.StartToEnd ||
+                                    value == SwipeToDismissBoxValue.EndToStart
+                                ) {
+                                    onDelete(tx.id)
+                                    true
+                                } else {
+                                    false
+                                }
                             },
                         )
+                        SwipeToDismissBox(
+                            state = dismissState,
+                            backgroundContent = {
+                                val alignment = when (dismissState.dismissDirection) {
+                                    SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
+                                    else -> Alignment.CenterEnd
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(MaterialTheme.shapes.medium)
+                                        .background(MaterialTheme.colorScheme.errorContainer)
+                                        .padding(horizontal = 20.dp),
+                                    contentAlignment = alignment,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = stringResource(R.string.action_delete),
+                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.action_delete),
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("inbox_swipe_${tx.id}"),
+                        ) {
+                            InboxItemEditorCard(
+                                tx = tx,
+                                accounts = accounts,
+                                sourceAccount = accountsById[tx.accountId],
+                                categories = categories.filter {
+                                    it.kind == if (tx.type == TransactionType.INCOME) CategoryKind.INCOME else CategoryKind.EXPENSE
+                                },
+                                onApprove = { catId, name, learn ->
+                                    onApprove(tx, catId, name, learn)
+                                },
+                                onConvertToTransfer = { fromId, toId, name ->
+                                    onConvertToTransfer(tx, fromId, toId, name)
+                                },
+                                onDelete = { onDelete(tx.id) },
+                            )
+                        }
                     }
                 }
             }
@@ -969,72 +1069,299 @@ fun InboxReviewSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun InboxItemEditorCard(
     tx: TransactionRecord,
+    accounts: List<AccountWithBalance>,
+    sourceAccount: AccountWithBalance?,
     categories: List<CategoryRecord>,
     onApprove: (categoryId: String, merchantName: String, learnRule: Boolean) -> Unit,
+    onConvertToTransfer: (fromAccountId: String, toAccountId: String, merchantName: String?) -> Unit,
+    onDelete: () -> Unit,
 ) {
     var merchantName by remember(tx.id) { mutableStateOf(tx.merchant ?: tx.rawMerchant.orEmpty()) }
-    var selectedCatId by remember(tx.id) { mutableStateOf(categories.firstOrNull()?.id.orEmpty()) }
+    var selectedCatId by remember(tx.id, tx.categoryId) {
+        mutableStateOf(tx.categoryId ?: categories.firstOrNull()?.id.orEmpty())
+    }
     var learnRule by remember(tx.id) { mutableStateOf(true) }
+    var isTransferMode by remember(tx.id) { mutableStateOf(false) }
+
+    val otherAccounts = remember(accounts, tx.accountId) {
+        accounts.filter { it.account.id != tx.accountId }
+    }
+    var counterAccountId by remember(tx.id, otherAccounts) {
+        mutableStateOf(otherAccounts.firstOrNull()?.account?.id.orEmpty())
+    }
+    // Outgoing expense push defaults to tx.accountId -> counter; incoming push defaults to counter -> tx.accountId
+    var isTxAccountSource by remember(tx.id) { mutableStateOf(tx.type != TransactionType.INCOME) }
+    var showCounterPicker by remember(tx.id) { mutableStateOf(false) }
+
+    val counterAccount = otherAccounts.firstOrNull { it.account.id == counterAccountId }
+    val fromAccount = if (isTxAccountSource) sourceAccount else counterAccount
+    val toAccount = if (isTxAccountSource) counterAccount else sourceAccount
+    val isIncome = tx.type == TransactionType.INCOME
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)),
         shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier.padding(AppTheme.SpacingMd),
             verticalArrangement = Arrangement.spacedBy(AppTheme.SpacingSm),
         ) {
+            // Header row: Timestamp + Account name + Amount + Quick X Delete button (48.dp touch target)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = DateFormatting.formatTimestampForDisplay(tx.occurredAt),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = DateFormatting.formatTimestampForDisplay(tx.occurredAt),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (sourceAccount != null) {
+                        Text(
+                            text = sourceAccount.account.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 MoneyText(
-                    amountMinor = tx.amountMinor,
+                    amountMinor = if (isIncome) tx.amountMinor else -tx.amountMinor,
                     currencyCode = tx.currencyCode,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (isIncome) AppTheme.incomeColor() else MaterialTheme.colorScheme.onSurface,
+                    showPlusSign = isIncome,
                 )
-            }
-            OutlinedTextField(
-                value = merchantName,
-                onValueChange = { merchantName = it },
-                label = { Text(stringResource(R.string.tx_merchant_label)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(categories, key = { it.id }) { cat ->
-                    FilterChip(
-                        selected = selectedCatId == cat.id,
-                        onClick = { selectedCatId = cat.id },
-                        label = { Text(cat.name) },
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.testTag("inbox_delete_${tx.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.inbox_remove_item),
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Checkbox(checked = learnRule, onCheckedChange = { learnRule = it })
-                Text(
-                    text = stringResource(R.string.inbox_learn_rule),
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                Button(
-                    onClick = { if (selectedCatId.isNotBlank()) onApprove(selectedCatId, merchantName, learnRule) },
-                    modifier = Modifier.testTag("inbox_approve_${tx.id}"),
+
+            // Operation vs Transfer toggle (when at least 2 accounts exist)
+            if (otherAccounts.isNotEmpty()) {
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("inbox_mode_switch_${tx.id}"),
                 ) {
-                    Text(stringResource(R.string.inbox_approve))
+                    SegmentedButton(
+                        selected = !isTransferMode,
+                        onClick = { isTransferMode = false },
+                        shape = SegmentedButtonDefaults.itemShape(0, 2),
+                    ) {
+                        Text(
+                            text = if (isIncome) {
+                                stringResource(R.string.quick_add_income)
+                            } else {
+                                stringResource(R.string.quick_add_expense)
+                            },
+                            maxLines = 1,
+                        )
+                    }
+                    SegmentedButton(
+                        selected = isTransferMode,
+                        onClick = { isTransferMode = true },
+                        shape = SegmentedButtonDefaults.itemShape(1, 2),
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Rounded.SwapHoriz,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                    ) {
+                        Text(
+                            text = stringResource(R.string.inbox_mode_transfer),
+                            maxLines = 1,
+                        )
+                    }
                 }
+            }
+
+            if (!isTransferMode) {
+                OutlinedTextField(
+                    value = merchantName,
+                    onValueChange = { merchantName = it },
+                    label = { Text(stringResource(R.string.tx_merchant_label)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(categories, key = { it.id }) { cat ->
+                        FilterChip(
+                            selected = selectedCatId == cat.id,
+                            onClick = { selectedCatId = cat.id },
+                            label = { Text(cat.name) },
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Checkbox(checked = learnRule, onCheckedChange = { learnRule = it })
+                    Text(
+                        text = stringResource(R.string.inbox_learn_rule),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        onClick = { if (selectedCatId.isNotBlank()) onApprove(selectedCatId, merchantName, learnRule) },
+                        modifier = Modifier.testTag("inbox_approve_${tx.id}"),
+                    ) {
+                        Text(stringResource(R.string.inbox_approve))
+                    }
+                }
+            } else {
+                // Convert-to-Transfer flow right inside Inbox
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        InboxTransferAccountPill(
+                            label = stringResource(R.string.quick_add_from_account),
+                            account = fromAccount,
+                            clickable = !isTxAccountSource,
+                            onClick = { showCounterPicker = true },
+                        )
+                        InboxTransferAccountPill(
+                            label = stringResource(R.string.quick_add_to_account),
+                            account = toAccount,
+                            clickable = isTxAccountSource,
+                            onClick = { showCounterPicker = true },
+                        )
+                    }
+                    IconButton(
+                        onClick = { isTxAccountSource = !isTxAccountSource },
+                        modifier = Modifier.testTag("inbox_swap_dir_${tx.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SwapVert,
+                            contentDescription = stringResource(R.string.inbox_swap_direction),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                Button(
+                    onClick = {
+                        val fId = fromAccount?.account?.id
+                        val tId = toAccount?.account?.id
+                        if (!fId.isNullOrBlank() && !tId.isNullOrBlank() && fId != tId) {
+                            onConvertToTransfer(fId, tId, merchantName)
+                        }
+                    },
+                    enabled = fromAccount != null && toAccount != null && fromAccount.account.id != toAccount.account.id,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("inbox_convert_transfer_${tx.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SwapHoriz,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.inbox_save_transfer))
+                }
+            }
+        }
+    }
+
+    if (showCounterPicker) {
+        AccountListPickerSheet(
+            title = if (isTxAccountSource) {
+                stringResource(R.string.quick_add_to_account)
+            } else {
+                stringResource(R.string.quick_add_from_account)
+            },
+            accounts = otherAccounts,
+            selectedId = counterAccountId,
+            onSelect = { selected ->
+                counterAccountId = selected
+                showCounterPicker = false
+            },
+            onDismiss = { showCounterPicker = false },
+        )
+    }
+}
+
+@Composable
+private fun InboxTransferAccountPill(
+    label: String,
+    account: AccountWithBalance?,
+    clickable: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        enabled = clickable,
+        shape = RoundedCornerShape(12.dp),
+        color = if (clickable) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (clickable) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AccountBalanceWallet,
+                contentDescription = null,
+                tint = if (clickable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = account?.let {
+                        "${it.account.name} · ${MoneyFormatter.format(it.currentBalanceMinor, it.account.currencyCode)}"
+                    } ?: stringResource(R.string.quick_add_select_account),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (clickable) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = label,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }

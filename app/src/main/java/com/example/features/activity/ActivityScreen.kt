@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -58,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.designsystem.AppTheme
@@ -459,6 +461,7 @@ private fun TransactionRowCard(
                     text = tx.merchant ?: category?.name ?: stringResource(R.string.activity_uncategorized),
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -472,12 +475,40 @@ private fun TransactionRowCard(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     if (tx.status == TransactionStatus.PENDING_REVIEW) {
                         Text(
                             text = stringResource(R.string.activity_pending_badge),
                             style = MaterialTheme.typography.labelMedium,
                             color = AppTheme.warningColor(),
+                        )
+                    }
+                }
+                val visibleComment = remember(tx.note) { formatVisibleComment(tx.note) }
+                if (visibleComment != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .testTag("tx_row_comment_${tx.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Notes,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = visibleComment,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -518,6 +549,18 @@ private fun TransactionRowCard(
             }
         }
     }
+}
+
+private val AUTO_CAPTURE_ORIG_REGEX = Regex("""\(orig:\s*([^)]+)\)""")
+
+private fun formatVisibleComment(note: String?): String? {
+    val trimmed = note?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith("Auto-captured", ignoreCase = true)) {
+        val orig = AUTO_CAPTURE_ORIG_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.trim()
+        return orig?.takeIf { it.isNotEmpty() }
+    }
+    return trimmed
 }
 
 /**
@@ -585,7 +628,9 @@ fun TransactionDetailSheet(
                 value = note,
                 onValueChange = { note = it },
                 label = { Text(stringResource(R.string.tx_note_label)) },
-                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text(stringResource(R.string.tx_comment_placeholder)) },
+                maxLines = 3,
+                modifier = Modifier.fillMaxWidth().testTag("tx_detail_note_input"),
             )
 
             if (transaction.type == TransactionType.EXPENSE || transaction.type == TransactionType.INCOME) {
